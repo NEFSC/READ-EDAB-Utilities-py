@@ -47,6 +47,27 @@ Modification History
     Nov 24, 2026 - KJWH: Initial code written
 """
 
+class DualLogger:
+    """
+    Intercepts standard print statements and writes them to both the terminal 
+    and a persistent log file simultaneously.
+    """
+    def __init__(self, filepath):
+        self.terminal = sys.stdout
+        self.log = open(filepath, "a", encoding="utf-8")
+        
+    def write(self, message):
+        self.terminal.write(message)
+        self.log.write(message)
+        self.log.flush() 
+        
+    def flush(self):
+        self.terminal.flush()
+        self.log.flush()
+        
+    def close(self):
+        self.log.close()
+
 def _resolve_single_file(file_input, label="file"):
     """Accepts a single path string or a 1-element list/tuple of paths."""
     if isinstance(file_input, (list, tuple)):
