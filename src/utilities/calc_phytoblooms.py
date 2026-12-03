@@ -708,7 +708,7 @@ def run_phytobloom_pipeline(regions, datasets='OCCCI', periods='D7', prod='CHL',
 
                         print(f"\n🚀 Processing Phytoblooms: {ds_name} | {region} | {period}")
                         try:
-                            meta_lines, _ = read_extracted_nccsv(chl_file)
+                            meta_lines, _ = read_nccsv(chl_file)
 
                             # 3. Daily smoothing, ROC, threshold flags, and event detection
                             daily_df, events_df, thlds, daily_path = detect_threshold_blooms(
