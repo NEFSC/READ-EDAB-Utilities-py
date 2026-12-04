@@ -1,3 +1,4 @@
+from math import prod
 import os
 import sys
 import re
@@ -738,10 +739,13 @@ def process_single_stat(task, prod, per, verbose, **kwargs):
         
         # 1. Extract variables from the inputs
         debug = kwargs.get('debug', False)
-        map_subset = kwargs.get('map_subset')
         out_path = task['output']
         input_files = task['inputs']
         max_retries = 3    
+
+        map_subset = kwargs.get('map_subset')
+        if not map_subset:
+            map_subset = 'NES' if 'PSC' in prod.upper() else 'NWA'
 
         # 2. Initialize to None so the finally block doesn't crash
         ds = None
@@ -1184,6 +1188,7 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
         verbose = kwargs.pop('verbose', False)
         debug   = kwargs.get('debug', False) # Get it, but don't pop yet if others need it
         should_log = verbose or bool(logfile)
+        user_map_subset = kwargs.pop('map_subset', None)
 
         # --- 🛡️ THE WARNING FILTER ---
         # This block controls the "NaN chatter" from Dask/NumPy
@@ -1226,6 +1231,8 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
 
             check_corrupt = kwargs.get('check_corrupt', True)
             max_retries = kwargs.get('max_retries', 3)
+
+            effective_map_subset = user_map_subset or ('NES' if 'PSC' in prod.upper() else 'NWA')
             
             # Loop through the periods
             for period in periods:
@@ -1235,7 +1242,7 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
                         print(f"{prefix} for {prod} | Period: {period}")
                                 
                 # Create stats period map
-                    stats_map, deleted_files, manual_delete_files = build_stats_map(prod, period, dataset=dataset, verify_existing=verify_existing, verbose=verbose, allow_nrt=allow_nrt, **kwargs)
+                    stats_map, deleted_files, manual_delete_files = build_stats_map(prod, period, dataset=dataset, verify_existing=verify_existing, verbose=verbose, allow_nrt=allow_nrt,map_subset=effective_map_subset, **kwargs)
 
                     # Aggregate the corrupt file lists
                     all_deleted_corrupt.extend(deleted_files)
@@ -1245,7 +1252,7 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
                     if not stats_map:
                         print(f"❌ ERROR: No processing tasks generated for {prod} ({period}).")
                         print(f"   Check: Does {dataset} have {prod} data for the requested daterange?")
-                        print(f"   Check: Is the 'map_subset' ({map_subset}) correct for this dataset?")
+                        print(f"   Check: Is the 'map_subset' ({effective_map_subset}) correct for this dataset?")
                         break # Move to the next period/product
                     
                     # Gather all tasks that actually need to be run
@@ -1283,7 +1290,7 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
                         # --- SEQUENTIAL EXECUTION ---
                         for out_period, task in tasks_to_run:
                             try:
-                                success, corrupt_files = process_single_stat(task, prod, period, verbose, **kwargs)
+                                success, corrupt_files = process_single_stat(task, prod, period, verbose,map_subset=effective_map_subset, **kwargs)
                                 
                                 if corrupt_files: all_corrupt_inputs.update(corrupt_files)
 
@@ -1320,7 +1327,8 @@ def run_stats_pipeline(prods=None, periods=None, **kwargs):
                         with concurrent.futures.ProcessPoolExecutor(max_workers=parallel_runs) as executor:
                             # Submit all tasks to the pool
                             future_to_period = {
-                                executor.submit(process_single_stat, task, prod, period, verbose, **kwargs): out_period
+                                executor.submit(process_single_stat, task, prod, period, verbose, 
+                                                map_subset=effective_map_subset,**kwargs): out_period
                                 for out_period, task in tasks_to_run
                             }
                             
