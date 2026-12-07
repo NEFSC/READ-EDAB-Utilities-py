@@ -7,11 +7,14 @@ import gc
 import sys
 from datetime import datetime
 import concurrent.futures
+import subprocess
+import fnmatch
+from datetime import datetime, date
 
 from utilities import bootstrap_environment
 env = bootstrap_environment(verbose=False)
 from utilities import (
-    subset_dataset, 
+    subset_dataset, get_filepath,
     get_dataset_products, parse_dataset_info, get_prod_files, get_source_file_dates,
     get_default_metadata, get_lut_metadata, get_geospatial_metadata, get_temporal_metadata, build_product_attributes, 
     get_summary_metadata, get_reference_metadata, get_source_metadata, get_current_utc_timestamp,
@@ -76,6 +79,266 @@ class DualLogger:
         
     def close(self):
         self.log.close()
+
+def download_globcolour(
+    years=None,
+    daterange=None,
+    prods=None,
+    methods=None,
+    get_mapped=False,
+    version="4.2.1",
+    recent=False,
+    reverse_years=False,
+    limit_rate=None,
+    check_files=False,
+    overwrite=False,
+    ftp_user=None,
+    ftp_password=None,
+    use_netrc=True,
+    logfile=None,
+    verbose=True,
+    debug=False,
+    dry_run=False,
+):
+    """
+    Purpose:
+        Download daily GlobColour NetCDF files from the Hermes/ACRI-ST FTPS server
+        using curl (Explicit FTPS + EPSV/skip-pasv-ip), resolving local directories
+        via get_filepath().
+    """
+    # --- Logging setup ---
+    original_stdout = sys.stdout
+    if logfile in ["auto", True]:
+        logfile = generate_logfile_path("globcolour_download", dataset="GLOBCOLOUR", env_dict=env)
+
+    should_log = verbose or bool(logfile)
+    if logfile:
+        os.makedirs(os.path.dirname(logfile), exist_ok=True)
+        sys.stdout = DualLogger(logfile)
+        print("\n" + "=" * 80)
+        print(f"🟢 GLOBCOLOUR DOWNLOAD STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"📄 Logging to: {logfile}")
+        print("=" * 80)
+
+    total_downloaded = 0
+    total_skipped = 0
+    total_failed = 0
+    try:
+        # --- Version & remote base URL ---
+        if not isinstance(version, str):
+            raise TypeError("version input must be a string")
+        clean_version = version.replace("VERSION_", "")
+        ftp_bases = {
+            "4.2.1": "ftp://ftp.hermes.acri.fr/globcolour_catalog/GLOB/merged/day/",
+        }
+        if clean_version not in ftp_bases:
+            raise ValueError(f"Unsupported GlobColour version: {clean_version}")
+        sftp_base = ftp_bases[clean_version]
+
+        # --- Auth setup ---
+        ftp_user = ftp_user or os.environ.get("GLOBCOLOUR_FTP_USER")
+        ftp_password = ftp_password or os.environ.get("GLOBCOLOUR_FTP_PASS")
+
+        if ftp_user and ftp_password:
+            curl_auth = ["-u", f"{ftp_user}:{ftp_password}"]
+        elif use_netrc:
+            curl_auth = ["--netrc"]
+        else:
+            raise ValueError("Provide ftp_user/ftp_password, set GLOBCOLOUR_FTP_USER/PASS, or enable use_netrc=True.")
+
+        # --- Rate limit ---
+        curl_limit = []
+        if limit_rate is True:
+            curl_limit = ["--limit-rate", "500k"]
+        elif isinstance(limit_rate, str) and limit_rate.strip():
+            curl_limit = ["--limit-rate", limit_rate.strip()]
+
+        # --- Products, local name mapping, & default methods ---
+        default_methods = {
+            "CHL1": ["GSM"],
+            "PAR": ["AV"],
+            "PIC": ["AV"],
+            "POC": ["AV"],
+        }
+        # Map remote GlobColour product codes to local product_defaults() names
+        remote_to_local_prod = {
+            "CHL1": "CHL",
+        }
+
+        if prods is None:
+            prods = ["CHL1", "PAR", "POC", "PIC"]
+        elif isinstance(prods, str):
+            prods = [prods.upper().strip()]
+        else:
+            prods = [p.upper().strip() for p in prods]
+
+        # Allow users to pass either 'CHL' or 'CHL1'
+        prods = ["CHL1" if p == "CHL" else p for p in prods]
+
+        # --- Date range calculation (clamped to GlobColour start: 1997-09-04 -> today) ---
+        sensor_start = pd.Timestamp("1997-09-04")
+        sensor_end = pd.Timestamp(date.today())
+
+        if daterange is not None:
+            start_dt = pd.to_datetime(daterange[0])
+            end_dt = pd.to_datetime(daterange[1])
+        else:
+            current_yr = date.today().year
+            if recent:
+                yr_list = [current_yr - 1, current_yr]
+            elif years is None:
+                yr_list = list(range(1997, current_yr + 1))
+            elif isinstance(years, (int, str)):
+                yr_list = [int(years)]
+            else:
+                yr_list = [int(y) for y in years]
+
+            start_dt = pd.Timestamp(f"{min(yr_list)}-01-01")
+            end_dt = pd.Timestamp(f"{max(yr_list)}-12-31")
+
+        start_dt = max(start_dt, sensor_start)
+        end_dt = min(end_dt, sensor_end)
+
+        all_dates = pd.date_range(start=start_dt, end=end_dt, freq="D")
+        unique_years = sorted(all_dates.year.unique().tolist(), reverse=reverse_years)
+
+        l3_prefix = "L3m" if get_mapped else "L3b"
+        target_subset = "GLOBAL" if get_mapped else "BINNED"
+
+        total_downloaded = 0
+        total_skipped = 0
+        total_failed = 0
+
+        for idx, aprod in enumerate(prods):
+            # Resolve method(s) for this product
+            if methods is None:
+                if aprod not in default_methods:
+                    raise ValueError(f'Method for product "{aprod}" not found. Pass it via methods=.')
+                amethods = default_methods[aprod]
+            elif isinstance(methods, dict):
+                m_val = methods.get(aprod, default_methods.get(aprod))
+                amethods = [m_val] if isinstance(m_val, str) else list(m_val)
+            elif isinstance(methods, str):
+                amethods = [methods.upper().strip()]
+            else:
+                m_val = methods[idx] if idx < len(methods) else methods[0]
+                amethods = [m_val] if isinstance(m_val, str) else list(m_val)
+
+            local_prod = remote_to_local_prod.get(aprod, aprod)
+
+            for meth in amethods:
+                out_dir = get_filepath(
+                    local_prod,
+                    dataset="GLOBCOLOUR",
+                    data_type="SOURCE",
+                    map_subset=target_subset,
+                    make_dir=not dry_run,
+                    verbose=debug,
+                    debug=debug,
+                )
+
+                for yr in unique_years:
+                    yr_str = str(yr)
+                    yr_dates = all_dates[all_dates.year == yr]
+
+                    local_pattern = os.path.join(out_dir, f"{l3_prefix}*{yr_str}*{meth}*{aprod}*_DAY_00.nc")
+                    before_count = len(glob.glob(local_pattern))
+                    if should_log:
+                        print(f"\n📂 [{aprod} | {meth} | {yr_str}] Found {before_count} local files in {out_dir}")
+
+                    if check_files:
+                        continue
+
+                    file_glob = f"{l3_prefix}*GLOB_4_{meth}*_{aprod}_DAY_00.nc"
+                    yr_downloaded = 0
+
+                    for dt in yr_dates:
+                        remote_dir_url = f"{sftp_base}{dt.strftime('%Y/%m/%d')}/"
+
+                        # 1. List remote directory via curl
+                        list_cmd = [
+                            "curl", "-sS", "--ssl-reqd", "--ftp-skip-pasv-ip",
+                            "--list-only", *curl_auth, remote_dir_url
+                        ]
+                        if debug:
+                            safe_cmd = [c if not (ftp_user and c.startswith(f"{ftp_user}:")) else "***" for c in list_cmd]
+                            print(f"  🔍 {' '.join(safe_cmd)}")
+
+                        list_res = subprocess.run(list_cmd, capture_output=True, text=True)
+                        if list_res.returncode != 0:
+                            if debug:
+                                print(f"  ⚠️ Listing failed for {dt.strftime('%Y-%m-%d')}: {list_res.stderr.strip()}")
+                            continue
+
+                        remote_files = [
+                            line.strip() for line in list_res.stdout.splitlines()
+                            if line.strip() and fnmatch.fnmatch(line.strip(), file_glob)
+                        ]
+
+                        # 2. Download each matching file
+                        for fname in remote_files:
+                            local_path = os.path.join(out_dir, fname)
+
+                            if os.path.exists(local_path) and not overwrite:
+                                total_skipped += 1
+                                if debug:
+                                    print(f"  ⏭️ Exists, skipping: {fname}")
+                                continue
+
+                            if dry_run:
+                                if should_log:
+                                    print(f"  🌵 [DRY RUN] Would download: {fname} -> {out_dir}")
+                                continue
+
+                            dl_cmd = [
+                                "curl", "-sS", "--ssl-reqd", "--ftp-skip-pasv-ip",
+                                *curl_auth, *curl_limit,
+                                "-C", "-", "-o", local_path,
+                                f"{remote_dir_url}{fname}"
+                            ]
+                            if should_log:
+                                print(f"  ⬇️ Downloading {fname}...")
+
+                            dl_res = subprocess.run(dl_cmd, capture_output=True, text=True)
+                            if dl_res.returncode == 0:
+                                yr_downloaded += 1
+                                total_downloaded += 1
+                            else:
+                                total_failed += 1
+                                if should_log:
+                                    print(f"  ❌ Failed {fname}: {dl_res.stderr.strip()}")
+
+                    after_count = len(glob.glob(local_pattern))
+                    if should_log and not dry_run:
+                        if yr_downloaded > 0:
+                            print(f"  ✅ {yr_downloaded} files downloaded for {yr_str} (Local total: {after_count})")
+                        else:
+                            print(f"  ℹ️ No new files downloaded for {yr_str} (Local total: {after_count})")
+
+        if should_log:
+            print("\n" + "=" * 60)
+            print("🏁 GLOBCOLOUR DOWNLOAD SUMMARY")
+            print(f"  ✅ Downloaded: {total_downloaded}")
+            print(f"  ⏭️ Skipped:    {total_skipped}")
+            print(f"  ❌ Failed:     {total_failed}")
+            print("=" * 60)
+
+    except Exception as e:
+        print(f"\n❌ CRITICAL DOWNLOAD ERROR: {e}")
+        if debug:
+            traceback.print_exc()
+
+    finally:
+        if logfile and logfile not in ["auto", True]:
+            print(f"\n🔴 DOWNLOAD RUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+            print("=" * 80 + "\n")
+            sys.stdout.close()
+            sys.stdout = original_stdout
+    return {
+            "downloaded": total_downloaded,
+            "skipped": total_skipped,
+            "failed": total_failed,
+        }
 
 def build_globcolour_map(input_files, output_dir, overwrite=False, verbose=False):
     """
@@ -299,7 +562,10 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
 
 
 
-def run_globcolour_dataset(prods=None, map_subset="NWA", overwrite=False, logfile=None, verbose=True, debug=False, parallel_runs=1, dry_run=False, delete_corrupt=False):
+def run_globcolour_dataset(prods=None, map_subset="NWA", 
+                           overwrite=False, logfile=None, verbose=True, debug=False, 
+                           parallel_runs=1, dry_run=False, delete_corrupt=False,
+                           download=False,download_kwargs=None,):
     """
     Purpose:
         High-level orchestrator that discovers all GlobColour products, fetches their global 
@@ -314,6 +580,9 @@ def run_globcolour_dataset(prods=None, map_subset="NWA", overwrite=False, logfil
         parallel_runs (int, optional): Number of files to process in parallel
         dry_run (bool, optional): If True, simulates the processing step, printing the intended input and output paths without reading the data or writing to disk.
         delete_corrupt (bool, optional): If True, delete any corrupt files
+        download (bool, optional): If True, runs download_globcolour() before scanning local files.
+        download_kwargs (dict, optional): Extra keyword arguments forwarded to download_globcolour()
+            (e.g., {'recent': True, 'get_mapped': True, 'limit_rate': '500k'}).
 
     """
 
@@ -344,6 +613,22 @@ def run_globcolour_dataset(prods=None, map_subset="NWA", overwrite=False, logfil
             mode = "[DRY RUN] " if dry_run else ""
             print(f"🚀 {mode} Initializing GLOBCOLOUR preprocessing pipeline...")
         
+       # --- OPTIONAL STEP 0: DOWNLOAD NEW SOURCE FILES ---
+        dl_summary = None
+        if download:
+            if should_log:
+                print("\n📡 Step 0: Downloading GlobColour source files...")
+            dl_params = dict(download_kwargs or {})
+            dl_params.setdefault("prods", prods)
+            dl_params.setdefault("get_mapped", True)
+            dl_params.setdefault("overwrite", overwrite)
+            dl_params.setdefault("verbose", verbose)
+            dl_params.setdefault("debug", debug)
+            dl_params.setdefault("dry_run", dry_run)
+            dl_params["logfile"] = None  # Inherit this pipeline's DualLogger
+
+            download_globcolour(**dl_params)
+       
         # Fetch the dictionary of products and paths
         prod_dict = get_dataset_products('GLOBCOLOUR')
 
@@ -448,6 +733,12 @@ def run_globcolour_dataset(prods=None, map_subset="NWA", overwrite=False, logfil
         print("\n" + "="*60)
         print("🏁 GLOBCOLOUR PREPROCESSING FINISHED SUMMARY")
         print("="*60)
+        if dl_summary is not None:
+            print("📡 DOWNLOADS:")
+            print(f"  ✅ Downloaded: {dl_summary['downloaded']}")
+            print(f"  ⏭️ Skipped:    {dl_summary['skipped']}")
+            print(f"  ❌ Failed:     {dl_summary['failed']}")
+            print("-" * 60)
         print(f"✅ Successfully Processed: {global_successful}")
         print(f"❌ Failed:                 {global_failed}")
 
