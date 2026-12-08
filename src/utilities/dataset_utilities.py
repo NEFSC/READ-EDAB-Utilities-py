@@ -38,7 +38,10 @@ Modification History
     Oct 15, 2026 - KJWH: Added a processing_level to the dataset_grid to distinguish between near-real-time (NRT) and reanalysis (RAN) files
                          Updated resolve_dataset_grid and parse_dataset_info to handle the processing_level
     Oct 19, 2026 - KJWH: Change get_datasets_source to get_datasets_path to avoid confusion with the SOURCE directories
-                         
+    Dec 08. 2026 - KJWH: Updated resolve_dataset_grid() to resolve grid ambiguity and isolate non-daily outputs:
+                            • Excluded SOURCE directories for non-daily periods (unless data_type='SOURCE' is explicitly requested) so stats/climatology outputs only resolve in PRODUCTS.
+                            • Added a GLOBAL_ grid preference tie-breaker (with _DAILY and _RAN/_NRT fallbacks) to resolve ambiguity when multiple source grids exist (e.g., BINNED_ vs. GLOBAL_).
+                            • Updated data_type filtering to use suffix matching so 'PRODUCTS' matches both PRODUCTS and EDAB_PRODUCTS directories.                   
 
 """
 
@@ -361,7 +364,12 @@ def resolve_dataset_grid(dataset_products, prod,
         
         period_grids = []
         for g in candidate_grids:
-            grid_name = g[0]
+            grid_name, path, dtype = g
+            
+            # Non-daily stats/clim outputs live only in PRODUCTS (ignore SOURCE monthly/etc. folders)
+            if target_suffix != 'DAILY' and dtype == 'SOURCE' and data_type != 'SOURCE':
+                continue
+            
             # Match standard ending OR ending followed by _NRT / _RAN
             if grid_name.endswith(f"_{target_suffix}") or \
                grid_name.endswith(f"_{target_suffix}_NRT") or \

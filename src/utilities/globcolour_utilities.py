@@ -22,22 +22,25 @@ from utilities import (
 )
 
 """
-PROCESS_GLOBCOLOUR prepares raw GlobColour daily netCDF files for downstream analysis.
-The primary objectives are to append a missing time dimension, subset the global spatial grid to a 
-predefined regional map (e.g., Northwest Atlantic - NWA), standardize file nomenclature, and inject 
-comprehensive CF-compliant metadata.
+GLOBCOLOUR_UTILITIES downloads and prepares raw GlobColour daily NetCDF files for downstream analysis.
+The primary objectives are to fetch daily mapped (L3m) or binned (L3b) files from the Hermes/ACRI-ST
+FTPS server, append a missing time dimension, subset the global spatial grid to a predefined regional
+map (e.g., Northwest Atlantic - NWA), standardize file nomenclature, and inject comprehensive
+CF-compliant metadata.
 
 Main Functions:
-    - run_globcolour_dataset: Orchestrates the preprocessing pipeline across all products within the dataset.
+    - run_globcolour_dataset: Orchestrates the optional download and preprocessing pipeline across all products within the dataset.
+    - download_globcolour: Downloads daily GlobColour L3m (mapped) or L3b (binned) NetCDF files via curl over Explicit FTPS.
 
-Helper Functions:
+Helper Functions & Classes:
+    - DualLogger: Mirrors stdout to both the terminal and a persistent log file simultaneously.
     - build_globcolour_map: Scans input directories and determines which files require processing based on modification times.
     - preprocess_globcolour: Performs the core xarray operations (time dimension addition, subsetting, metadata injection) and saves the output.
 
 References:
     GlobColour Product Documentation (http://www.globcolour.info)
     
-Copywrite: 
+Copyright: 
     Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
@@ -46,16 +49,20 @@ Copywrite:
 Author:
     This program was written by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
   
-Modification History
+Modification History:
     Aug 19, 2026 - KJWH: Initial code written for GlobColour preprocessing and subsetting workflow.
-    Oct 20, 2026 - KJHW: Added parallel processing functionality by integrating concurrent.futures.ProcessPoolExecutor into run_globcolour_dataset.
-                         Intercepted the logfile parameter in run_globcolour_dataset to automatically route through your generate_logfile_path() function, cleanly formatting the filename with timestamps
-                         Replaced the custom LoggerWriter with the universal DualLogger class to safely mirror outputs to the terminal and log files
-                         Implemented the should_log = verbose or bool(logfile) logic to ensure that top-level pipeline progress is tracked in the logfile
-    Oct 21, 2026 - KJWH: Renamed subset_map to map_subset across all functions to perfectly match the naming conventions used in your other utility scripts
+    Oct 20, 2026 - KJWH: Added parallel processing functionality by integrating concurrent.futures.ProcessPoolExecutor into run_globcolour_dataset.
+                         Intercepted the logfile parameter in run_globcolour_dataset to automatically route through generate_logfile_path(), cleanly formatting the filename with timestamps.
+                         Replaced the custom LoggerWriter with the universal DualLogger class to safely mirror outputs to the terminal and log files.
+                         Implemented the should_log = verbose or bool(logfile) logic to ensure that top-level pipeline progress is tracked in the logfile.
+    Oct 21, 2026 - KJWH: Renamed subset_map to map_subset across all functions to match the naming conventions used in other utility scripts.
                          Corrected a bug where map_subset and dataset_info were flipped in the executor.submit positional arguments, which was previously passing a dictionary to the subsetter and causing a crash.
-                         Fixed the unhashable type: 'dict' crash triggered by xarray.to_netcdf(). Added a sanitize_for_netcdf() function that scrubs not only .attrs, but also the hidden .encoding dictionaries that xarray uses for chunking, safely converting any nested JSON-like dictionaries or lists into strings.
-                         Forced h5netcdf engine in all .to_netcdf() calls
+                         Fixed the unhashable type: 'dict' crash triggered by xarray.to_netcdf(). Added a sanitize_for_netcdf() function that scrubs both .attrs and .encoding dictionaries, safely converting nested dictionaries or lists into strings.
+                         Forced h5netcdf engine in all .to_netcdf() calls.
+    Dec 07, 2026 - KJWH: Added download_globcolour() to download both mapped (L3m) and binned (L3b) files via curl over Explicit FTPS using get_filepath() for local directory resolution.
+    Dec 08, 2026 - KJWH: Integrated download_globcolour() into run_globcolour_dataset() with combined download/preprocessing summary reporting.
+                         Added logic to skip mapped preprocessing steps when binned (L3b) data is requested.
+                         Standardized module and function docstrings (Purpose, Input Parameters, Returns).
 """
 
 # 🎯 Add the DualLogger Class
@@ -80,31 +87,40 @@ class DualLogger:
     def close(self):
         self.log.close()
 
-def download_globcolour(
-    years=None,
-    daterange=None,
-    prods=None,
-    methods=None,
-    get_mapped=False,
-    version="4.2.1",
-    recent=False,
-    reverse_years=False,
-    limit_rate=None,
-    check_files=False,
-    overwrite=False,
-    ftp_user=None,
-    ftp_password=None,
-    use_netrc=True,
-    logfile=None,
-    verbose=True,
-    debug=False,
-    dry_run=False,
+def download_globcolour(years=None, daterange=None, prods=None, methods=None,
+                        get_mapped=False, version="4.2.1", recent=False, reverse_years=False,
+                        limit_rate=None, check_files=False, overwrite=False, 
+                        ftp_user=None,   ftp_password=None, use_netrc=True, 
+                        logfile=None, verbose=True, debug=False, dry_run=False,
 ):
     """
     Purpose:
         Download daily GlobColour NetCDF files from the Hermes/ACRI-ST FTPS server
-        using curl (Explicit FTPS + EPSV/skip-pasv-ip), resolving local directories
-        via get_filepath().
+        using curl (Explicit FTPS with EPSV / --ftp-skip-pasv-ip), resolving local
+        target directories via get_filepath().
+
+    Input Parameters:
+        years (int, str, or list, optional): Year(s) to download. Defaults to 1997 through the current year.
+        daterange (tuple or list of str, optional): Two-element (start_date, end_date) in 'YYYYMMDD' or 'YYYY-MM-DD' format.
+        prods (str or list of str, optional): Product(s) to download (e.g., 'CHL1'/'CHL', 'PAR', 'POC', 'PIC'). Defaults to ['CHL1', 'PAR', 'POC', 'PIC'].
+        methods (str, list, or dict, optional): Merging method(s) per product. Defaults to CHL1->GSM and PAR/PIC/POC->AV.
+        get_mapped (bool, optional): If True, downloads L3m files into GLOBAL_4KM_DAILY_RAN; if False, downloads L3b files into BINNED_4KM_DAILY_RAN.
+        version (str, optional): GlobColour product version string (default is '4.2.1').
+        recent (bool, optional): If True, restricts downloads to the previous year and current year.
+        reverse_years (bool, optional): If True, iterates through years in reverse chronological order.
+        limit_rate (bool or str, optional): If True, caps curl speed at '500k'; or pass a curl rate string (e.g., '1M').
+        check_files (bool, optional): If True, counts existing local files without contacting the remote server.
+        overwrite (bool, optional): If True, re-downloads files even if they already exist locally.
+        ftp_user (str, optional): FTP username. Falls back to GLOBCOLOUR_FTP_USER env var or ~/.netrc.
+        ftp_password (str, optional): FTP password. Falls back to GLOBCOLOUR_FTP_PASS env var or ~/.netrc.
+        use_netrc (bool, optional): If True and no credentials are provided, passes --netrc to curl.
+        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via generate_logfile_path().
+        verbose (bool, optional): If True, prints download progress and summaries.
+        debug (bool, optional): If True, prints curl commands, listing warnings, and tracebacks.
+        dry_run (bool, optional): If True, lists matching remote files without creating directories or downloading.
+
+    Returns:
+        dict: Summary counts with keys 'downloaded' (int), 'skipped' (int), and 'failed' (int).
     """
     # --- Logging setup ---
     original_stdout = sys.stdout
@@ -424,8 +440,9 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
         
     Returns
     -------
-    bool
-        True if the file was processed and saved successfully, False otherwise.
+        tuple:
+            - success (bool): True if the file was processed and saved successfully, False otherwise.
+            - corrupt_files (list): List of strings identifying any corrupt source files encountered.
     """
     # NetCDF sanitizer to strip out unhashable dictionaries
     def sanitize_for_netcdf(dataset):
@@ -568,22 +585,26 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                            download=False,download_kwargs=None,):
     """
     Purpose:
-        High-level orchestrator that discovers all GlobColour products, fetches their global 
-        daily files, evaluates processing needs, and executes the preprocessing loop for each product.
-    
-    Input Parameters
-        prods (str or list of str, optional): Specific product(s) to process. If None, runs all available.
-        map_subset (str, optional): The regional string identifier (default is 'NWA') to subset the dataset.
-        overwrite (bool, optional): If True, forces the regeneration of all files.
+        High-level orchestrator that optionally downloads daily GlobColour source files,
+        discovers all GlobColour products, evaluates processing needs, and executes the
+        preprocessing loop for each product (skipping preprocessing when binned L3b data is requested).
+
+    Input Parameters:
+        prods (str or list of str, optional): Specific product(s) to download/process. If None, runs all available.
+        map_subset (str, optional): Regional string identifier (default is 'NWA') to subset the dataset.
+        overwrite (bool, optional): If True, forces regeneration (and re-download if download=True) of all files.
+        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via generate_logfile_path().
         verbose (bool, optional): If True, prints detailed pipeline progress.
         debug (bool, optional): If True, prints tracebacks for any failed processing tasks.
-        parallel_runs (int, optional): Number of files to process in parallel
-        dry_run (bool, optional): If True, simulates the processing step, printing the intended input and output paths without reading the data or writing to disk.
-        delete_corrupt (bool, optional): If True, delete any corrupt files
+        parallel_runs (int, optional): Number of files to process in parallel (default is 1).
+        dry_run (bool, optional): If True, simulates downloads and processing without writing to disk.
+        delete_corrupt (bool, optional): If True, deletes any corrupt source files detected.
         download (bool, optional): If True, runs download_globcolour() before scanning local files.
         download_kwargs (dict, optional): Extra keyword arguments forwarded to download_globcolour()
             (e.g., {'recent': True, 'get_mapped': True, 'limit_rate': '500k'}).
 
+    Returns:
+        None
     """
 
     # Normalize prods input

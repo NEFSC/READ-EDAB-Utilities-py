@@ -82,6 +82,7 @@ Modification History
                          Updated PSC family logic to preprocess_dataset to automatically rename raw Turner fractions (adding f prefix) and compute absolute concentrations on-the-fly using chlor_a.
                          Implemented a target_subprods filter at the end of preprocess_dataset to aggressively drop unrequested variables from memory before returning the dataset.
     Oct 29, 2026 - KWJH: Added verify_existing option that if False will skip the steps that open existing output files and speed up the processing
+    Dec 08, 2026 - KJWH: Now forcing the stats output filepath to look in the PRODUCTS directories by using data_type="PRODUCTS".
 
 
 
@@ -190,6 +191,7 @@ def build_stats_map(prod, period, output_dir=None,
             dataset=dataset,
             dataset_version=dataset_version,
             dataset_map=dataset_map,
+            data_type="PRODUCTS",
             map_subset=map_subset,         # Use 'subset' to override region (GLOBAL -> NES)
             period=period,      # This triggers Step 7 logic for CLIMS/STATS
             getfilepath=True,
