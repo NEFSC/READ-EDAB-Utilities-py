@@ -203,64 +203,77 @@ def build_psc_date_map(chl_dataset=None, sst_dataset=None, get_date_prod="CHL", 
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-def psc_turner(chl,sst):
+def psc_turner(chl, sst):
     """
     Calculate the phytoplankton size class fractions of total chlorophyll according to Turner et al. (2021).
-
-    INPUTS:
-        chl         : float or np.ndarray — Satellite chlorophyll (mg m⁻³)
-        sst         : float or np.ndarray — Sea surface temperature (°C)
-
-    RETURNS:
-        fmicro      : The fraction of total chlorophyll associated with microplankton
-        fnano       : The fraction of total chlorophyll associated with nanoplankton
-        fpico       : The fraction of total chlorophyll associated with picoplankton
-        total_chl   : Total chlorophyll (mg m⁻³) (the same values as the input chlorophyll)
     """
-    
+    chl_template = chl  # Preserve original type/coords before converting
+
     def wrap_output(data, template):
         if isinstance(template, xr.DataArray):
+            if isinstance(data, xr.DataArray):
+                return data
             return xr.DataArray(data, dims=template.dims, coords=template.coords)
         elif isinstance(template, np.ndarray):
-            return data
+            return np.asarray(data)
         elif np.isscalar(template):
-            return np.asscalar(data) if np.ndim(data) == 0 else data
+            arr = np.asarray(data)
+            return arr.item() if arr.ndim == 0 else arr
         else:
-            return data  # fallback
+            return data
 
     # Convert inputs to arrays if they're scalars
     if np.isscalar(chl):
-        chl = np.asarray(chl)
+        chl = np.asarray(chl, dtype=float)
     if np.isscalar(sst):
-        sst = np.asarray(sst)
+        sst = np.asarray(sst, dtype=float)
 
-    # Ensure arrays and mask invalid inputs
-    chl = np.where((chl > 0) & ~np.isnan(chl), chl, np.nan)
-    
-    # ===> Get the SST look-up file (can be updated with new LUT versions)
+    # Track valid pixels (both finite, chl > 0)
+    valid_chl = np.isfinite(chl) & (chl > 0)
+    valid_sst = np.isfinite(sst)
+    valid = valid_chl & valid_sst
+
+    chl_clean = np.where(valid, chl, np.nan)
+
+    # ===> Get the SST look-up file
     lutdir = env["lookuptable_path"]
-    lutpath = os.path.join(lutdir,'TURNER_PSIZE_SST_LUT_VER1.csv')
-       
-    sstlut = pandas.read_csv(lutpath,index_col='SST')
-    sstlut = sstlut.to_xarray()
-    
+    lutpath = os.path.join(lutdir, 'TURNER_PSIZE_SST_LUT_VER1.csv')
+
+    sstlut = pandas.read_csv(lutpath, index_col='SST')
+    sstlut = sstlut.to_xarray().sortby("SST")
+
+    # Replace NaNs temporarily with a valid LUT value so .sel(method="nearest") never fails
+    fallback_sst = float(sstlut["SST"].values[0])
+    if isinstance(sst, xr.DataArray):
+        sst_lookup = sst.where(valid_sst, fallback_sst)
+    else:
+        sst_lookup = np.where(valid_sst, sst, fallback_sst)
+
     # ===> Find the coefficients from the LUT based on the input SST
-    sst_coeffs = sstlut.sel({"SST": sst}, method="nearest")
+    sst_coeffs = sstlut.sel({"SST": sst_lookup}, method="nearest")
 
     # ===> Calculate the phytoplankton size class fractions
-    fpico = (sst_coeffs.COEFF3 * (1 - np.exp(-1 * (sst_coeffs.COEFF4 / sst_coeffs.COEFF3) * chl))) / chl
-    fnanopico = (sst_coeffs.COEFF1 * (1 - np.exp(-1 * (sst_coeffs.COEFF2 / sst_coeffs.COEFF1) * chl))) / chl
-    fnano = fnanopico - fpico
-    fmicro = (chl - (sst_coeffs.COEFF1 * (1 - np.exp(-1 * (sst_coeffs.COEFF2 / sst_coeffs.COEFF1) * chl)))) / chl
+    c1 = sst_coeffs.COEFF1.values
+    c2 = sst_coeffs.COEFF2.values
+    c3 = sst_coeffs.COEFF3.values
+    c4 = sst_coeffs.COEFF4.values
 
-    # ===> Build the PSC dataset
-    total_chl = chl
-    
+    fpico = (c3 * (1 - np.exp(-1 * (c4 / c3) * chl_clean))) / chl_clean
+    fnanopico = (c1 * (1 - np.exp(-1 * (c2 / c1) * chl_clean))) / chl_clean
+    fnano = fnanopico - fpico
+    fmicro = (chl_clean - (c1 * (1 - np.exp(-1 * (c2 / c1) * chl_clean)))) / chl_clean
+
+    # Ensure invalid SST pixels stay NaN
+    fpico = np.where(valid, fpico, np.nan)
+    fnano = np.where(valid, fnano, np.nan)
+    fmicro = np.where(valid, fmicro, np.nan)
+    total_chl = chl_clean
+
     return (
-        wrap_output(fmicro, chl),
-        wrap_output(fnano, chl),
-        wrap_output(fpico, chl),
-        wrap_output(total_chl, chl),
+        wrap_output(fmicro, chl_template),
+        wrap_output(fnano, chl_template),
+        wrap_output(fpico, chl_template),
+        wrap_output(total_chl, chl_template),
     )
 
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
