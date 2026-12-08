@@ -627,131 +627,141 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
             dl_params.setdefault("dry_run", dry_run)
             dl_params["logfile"] = None  # Inherit this pipeline's DualLogger
 
-            download_globcolour(**dl_params)
+            dl_summary = download_globcolour(**dl_params)
+
+            if not dl_params["get_mapped"]:
+                skip_preprocessing = True
+                if should_log:
+                    print("\n⏭️ Binned (L3b) data requested — skipping mapped preprocessing steps.")
        
-        # Fetch the dictionary of products and paths
-        prod_dict = get_dataset_products('GLOBCOLOUR')
+        if not skip_preprocessing:
+            # Fetch the dictionary of products and paths
+            prod_dict = get_dataset_products('GLOBCOLOUR')
 
-        # Initialize global summary trackers
-        global_successful = 0
-        global_failed = 0
-        all_corrupt_inputs = set()
-        
-        # Parse the nested dictionary structure
-        # e.g., {'SOURCE': {'GLOBAL_4KM_DAILY': {'CHL': '/path/...', 'PAR': '/path/...'}}}
-        for source_key, source_level in prod_dict.items():
-            # Only process raw SOURCE files
-            if source_key != 'SOURCE':
-                continue
-            for res_key, res_level in source_level.items():
-                # Only process the GLOBAL and DAILY base grids
-                if 'GLOBAL' not in res_key or 'DAILY' not in res_key:
+            # Initialize global summary trackers
+            global_successful = 0
+            global_failed = 0
+            all_corrupt_inputs = set()
+            
+            # Parse the nested dictionary structure
+            # e.g., {'SOURCE': {'GLOBAL_4KM_DAILY': {'CHL': '/path/...', 'PAR': '/path/...'}}}
+            for source_key, source_level in prod_dict.items():
+                # Only process raw SOURCE files
+                if source_key != 'SOURCE':
                     continue
-                for prod_name, input_dir in res_level.items():
-
-                    # Filter: Skip this product if it wasn't requested
-                    if prods and prod_name.upper() not in prods:
+                for res_key, res_level in source_level.items():
+                    # Only process the GLOBAL and DAILY base grids
+                    if 'GLOBAL' not in res_key or 'DAILY' not in res_key:
                         continue
+                    for prod_name, input_dir in res_level.items():
 
-                    if should_log: print(f"🧪 Processing product: {prod_name} ({source_key} -> {res_key})")   
+                        # Filter: Skip this product if it wasn't requested
+                        if prods and prod_name.upper() not in prods:
+                            continue
 
-                    # 1. Fetch input files using get_prod_files looking for GLOBAL files
-                    input_files = get_prod_files(prod_name, dataset='GLOBCOLOUR', map_subset='GLOBAL', verbose=debug)
+                        if should_log: print(f"🧪 Processing product: {prod_name} ({source_key} -> {res_key})")   
 
-                    if not input_files:
-                        if should_log: print(f"⚠️ No input files found for {prod_name}. Skipping.")
-                        continue
+                        # 1. Fetch input files using get_prod_files looking for GLOBAL files
+                        input_files = get_prod_files(prod_name, dataset='GLOBCOLOUR', map_subset='GLOBAL', verbose=debug)
 
-                    # 2. Define dynamic output directory
-                    output_dir = input_dir.replace("GLOBAL", map_subset)
+                        if not input_files:
+                            if should_log: print(f"⚠️ No input files found for {prod_name}. Skipping.")
+                            continue
 
-                    # 3. Build the task map
-                    proc_map, dataset_info = build_globcolour_map(input_files, output_dir, overwrite, verbose)
+                        # 2. Define dynamic output directory
+                        output_dir = input_dir.replace("GLOBAL", map_subset)
 
-                    # 4. Filter out up-to-date tasks
-                    tasks_to_run = {k: v for k, v in proc_map.items() if not v['is_up_to_date']}
-                    successful, failed = 0, 0
+                        # 3. Build the task map
+                        proc_map, dataset_info = build_globcolour_map(input_files, output_dir, overwrite, verbose)
 
-                    # 5. Check if any files need to be processed
-                    if not tasks_to_run:
-                        if should_log: print(f"🏁 {prod_name} COMPLETE: All files are up-to-date.")
-                        continue
-                    
-                    # 6. Log "dry run" files
-                    if dry_run:
-                        if should_log: print(f"    🌵 [DRY RUN] Would process {len(tasks_to_run)} files.")
-                        continue
+                        # 4. Filter out up-to-date tasks
+                        tasks_to_run = {k: v for k, v in proc_map.items() if not v['is_up_to_date']}
+                        successful, failed = 0, 0
 
-                    # 7. Process files
-                    # Sequential Execution
-                    if parallel_runs == 1:
-                        for filename, task in tasks_to_run.items():
-                            success, corrupt_files = preprocess_globcolour(
-                                task=task, 
-                                dataset_info=dataset_info, 
-                                map_subset=map_subset, 
-                                verbose=verbose, 
-                                debug=debug,
-                                delete_corrupt=delete_corrupt
-                            )
-                            if corrupt_files: all_corrupt_inputs.update(corrupt_files)
-                            if success:
-                                successful += 1
-                            else:
-                                failed += 1
-                                
-                    # Parallel Execution
-                    else:
-                        if should_log: print(f"  ⚡ Launching {len(tasks_to_run)} parallel tasks across {parallel_runs} workers...")
-                        with concurrent.futures.ProcessPoolExecutor(max_workers=parallel_runs) as executor:
-                            future_to_file = {
-                                executor.submit(preprocess_globcolour, task=task, map_subset=map_subset, dataset_info=dataset_info, verbose=verbose, debug=debug, delete_corrupt=delete_corrupt): filename
-                                for filename, task in tasks_to_run.items()
-                            }
-                            
-                            for future in concurrent.futures.as_completed(future_to_file):
-                                filename = future_to_file[future]
-                                try:
-                                    success, corrupt_files = future.result()
-                                    if corrupt_files: all_corrupt_inputs.update(corrupt_files)
+                        # 5. Check if any files need to be processed
+                        if not tasks_to_run:
+                            if should_log: print(f"🏁 {prod_name} COMPLETE: All files are up-to-date.")
+                            continue
+                        
+                        # 6. Log "dry run" files
+                        if dry_run:
+                            if should_log: print(f"    🌵 [DRY RUN] Would process {len(tasks_to_run)} files.")
+                            continue
 
-                                    if success:
-                                        successful += 1
-                                        if should_log: print(f"      ✅ [Parallel] Saved: {os.path.basename(proc_map[filename]['output'])}")
-                                    else:
-                                        failed += 1
-                                        if should_log: print(f"      ❌ [Parallel] Error processing: {filename}")
-                                except Exception as e:
+                        # 7. Process files
+                        # Sequential Execution
+                        if parallel_runs == 1:
+                            for filename, task in tasks_to_run.items():
+                                success, corrupt_files = preprocess_globcolour(
+                                    task=task, 
+                                    dataset_info=dataset_info, 
+                                    map_subset=map_subset, 
+                                    verbose=verbose, 
+                                    debug=debug,
+                                    delete_corrupt=delete_corrupt
+                                )
+                                if corrupt_files: all_corrupt_inputs.update(corrupt_files)
+                                if success:
+                                    successful += 1
+                                else:
                                     failed += 1
-                                    if should_log: print(f"      ❌ [Parallel] Exception on {filename}: {e}")
-                            
-                    if should_log: print(f"🏁 {prod_name} COMPLETE: {successful} processed, {failed} failed.")
-                    global_successful += successful
-                    global_failed += failed
+                                    
+                        # Parallel Execution
+                        else:
+                            if should_log: print(f"  ⚡ Launching {len(tasks_to_run)} parallel tasks across {parallel_runs} workers...")
+                            with concurrent.futures.ProcessPoolExecutor(max_workers=parallel_runs) as executor:
+                                future_to_file = {
+                                    executor.submit(preprocess_globcolour, task=task, map_subset=map_subset, dataset_info=dataset_info, verbose=verbose, debug=debug, delete_corrupt=delete_corrupt): filename
+                                    for filename, task in tasks_to_run.items()
+                                }
+                                
+                                for future in concurrent.futures.as_completed(future_to_file):
+                                    filename = future_to_file[future]
+                                    try:
+                                        success, corrupt_files = future.result()
+                                        if corrupt_files: all_corrupt_inputs.update(corrupt_files)
+
+                                        if success:
+                                            successful += 1
+                                            if should_log: print(f"      ✅ [Parallel] Saved: {os.path.basename(proc_map[filename]['output'])}")
+                                        else:
+                                            failed += 1
+                                            if should_log: print(f"      ❌ [Parallel] Error processing: {filename}")
+                                    except Exception as e:
+                                        failed += 1
+                                        if should_log: print(f"      ❌ [Parallel] Exception on {filename}: {e}")
+                                
+                        if should_log: print(f"🏁 {prod_name} COMPLETE: {successful} processed, {failed} failed.")
+                        global_successful += successful
+                        global_failed += failed
 
         # --- FINAL SUMMARY REPORT ---
-        print("\n" + "="*60)
-        print("🏁 GLOBCOLOUR PREPROCESSING FINISHED SUMMARY")
-        print("="*60)
+        print("\n" + "=" * 60)
+        print("🏁 GLOBCOLOUR PIPELINE FINISHED SUMMARY")
+        print("=" * 60)
         if dl_summary is not None:
             print("📡 DOWNLOADS:")
             print(f"  ✅ Downloaded: {dl_summary['downloaded']}")
             print(f"  ⏭️ Skipped:    {dl_summary['skipped']}")
             print(f"  ❌ Failed:     {dl_summary['failed']}")
             print("-" * 60)
-        print(f"✅ Successfully Processed: {global_successful}")
-        print(f"❌ Failed:                 {global_failed}")
+        if skip_preprocessing:
+            print("🧪 PREPROCESSING: Skipped (binned L3b data)")
+        else:
+            print("🧪 PREPROCESSING:")
+            print(f"  ✅ Successfully Processed: {global_successful}")
+            print(f"  ❌ Failed:                 {global_failed}")
 
-        if all_corrupt_inputs:
-            action = "DELETED" if delete_corrupt else "IDENTIFIED (Run with delete_corrupt=True to remove)"
-            print(f"\n🚨 CORRUPT SOURCE FILES {action} ({len(all_corrupt_inputs)}):")
-            for err_str in sorted(all_corrupt_inputs):
-                # 🎯 Safely split the path from the error message
-                if " (" in err_str:
-                    file_path, error_msg = err_str.rsplit(" (", 1)
-                    print(f"  • {os.path.basename(file_path)} ({error_msg}")
-                else:
-                    print(f"  • {os.path.basename(err_str)}")
+            if all_corrupt_inputs:
+                action = "DELETED" if delete_corrupt else "IDENTIFIED (Run with delete_corrupt=True to remove)"
+                print(f"\n🚨 CORRUPT SOURCE FILES {action} ({len(all_corrupt_inputs)}):")
+                for err_str in sorted(all_corrupt_inputs):
+                    # 🎯 Safely split the path from the error message
+                    if " (" in err_str:
+                        file_path, error_msg = err_str.rsplit(" (", 1)
+                        print(f"  • {os.path.basename(file_path)} ({error_msg}")
+                    else:
+                        print(f"  • {os.path.basename(err_str)}")
         print("="*60)
 
     except Exception as e:
