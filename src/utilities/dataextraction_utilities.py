@@ -19,7 +19,7 @@ env = bootstrap_environment(verbose=False)
 
 from utilities import (
     get_filepath, get_prod_files, file_parser, corrupt_file_detector,
-    get_period_info,
+    get_period_info, 
     generate_logfile_path, get_current_utc_timestamp, get_default_metadata,
     get_lut_metadata, get_source_metadata, get_reference_metadata,
     get_shapefile, get_subarea_geometries,
@@ -33,6 +33,8 @@ Purpose:
 Main Functions:
     - build_data_extraction_map: Builds a processing map evaluating file freshness, missing timestamps, and NRT replacement rules.
     
+    
+    - resolve_subareas_and_years: Extracts available subareas and years from an extracted DataFrame, applying optional user-specified filters.
     
 
 Helper Functions:
@@ -72,6 +74,7 @@ Modification History
                          Made existing-file read warnings unconditional
                          Added *END_METADATA* marker to the output file
                          Changed the output filenaming convention
+    Dec 10, 2026 - KJWH: Added resolve_subareas_and_years to standardize subarea and year filtering for downstream plotting and analysis.
 
 """
 
@@ -186,8 +189,9 @@ def build_data_extraction_map(prod, period, shapefile, map_subset=None, data_typ
         current_mtime = os.path.getmtime(file_path)
         
         is_nrt = meta.get('processing_level') == 'NRT' or file_name.upper().endswith('-NRT.NC')
-        timestamp = meta.get('timestamp') or meta.get('start_date')
-        
+        raw_ts = meta.get('timestamp') or meta.get('start_date')
+        timestamp = pd.to_datetime(raw_ts).strftime('%Y-%m-%d') if raw_ts else None
+                
         needs_processing = True
         
         if not existing_df.empty and 'source_file' in existing_df.columns:
@@ -805,3 +809,29 @@ def run_extraction_pipeline(prods=None, periods=None, shapefile=None, bbox=None,
             sys.stdout.close()
             sys.stdout = original_stdout       
 
+def resolve_subareas_and_years(df, subareas=None, years=None, date_col="Date"):
+    """
+    Determines the target subareas and years from `df`, applying optional user filters.
+    """
+    available_subareas = sorted(df["subarea"].dropna().unique())
+    if subareas is None:
+        target_subareas = available_subareas
+    else:
+        req = [subareas] if isinstance(subareas, str) else list(subareas)
+        target_subareas = [sa for sa in req if sa in available_subareas]
+        missing_sa = set(req) - set(target_subareas)
+        if missing_sa:
+            print(f"  ⚠️ Requested subarea(s) not found in data: {sorted(missing_sa)}")
+
+    dates = pd.to_datetime(df[date_col])
+    available_years = sorted(dates.dt.year.dropna().astype(int).unique())
+    if years is None:
+        target_years = available_years
+    else:
+        req_yrs = [years] if isinstance(years, int) else list(years)
+        target_years = [int(y) for y in req_yrs if int(y) in available_years]
+        missing_yrs = set(int(y) for y in req_yrs) - set(target_years)
+        if missing_yrs:
+            print(f"  ⚠️ Requested year(s) not found in data: {sorted(missing_yrs)}")
+
+    return target_subareas, target_years

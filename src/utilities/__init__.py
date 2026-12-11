@@ -21,4 +21,6 @@ from .calc_phytoblooms import *
 from .globcolour_utilities import *
 from .shapefile_utilities import *
 from .dataextraction_utilities import *
+from .plotting_utilities import *
 from .plot_phytoblooms import *
+from .plot_extracted_timeseries import *

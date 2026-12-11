@@ -22,6 +22,7 @@ Main Functions:
     - get_filepath: Resolves the exact directory path for a product, optionally creating it if it doesn't exist.
     - get_prod_files: Retrieves a list of NetCDF files for a specified product, optionally filtering by date range.
     - read_nccsv: Reads nccsv files
+    - load_extracted_csv: Locates an extracted CSV via get_extracted_files() and loads its metadata and DataFrame using read_nccsv().
 
 Helper Functions:
     - verbose_trace: Internal function for conditional debug printing.
@@ -35,7 +36,7 @@ Copywrite:
 Author:
     This program was written on August 01, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
   
-Modification History
+Modification History:
     Aug 01, 2025 - KJWH: Initial code written
     Sep 10, 2025 - KJWH: Updated documentation
     Sep 25, 2025 - KJWH: Added get_file_dates
@@ -58,6 +59,7 @@ Modification History
                          Removed a restriction in get_prod_files() that prevented /SOURCE/ datasets from falling back to base grids (e.g., GLOBAL). This allows the orchestrator to dynamically pull global files for in-memory subsetting when a pre-binned regional folder does not exist.
                          Resolved an IndexError in get_prod_files() by updating the date filtering logic to correctly reference the standardized two-element std_daterange array rather than the raw user input.
     Nov 25, 2026 - KJWH: Added read_nccsv to read nccsv files
+    Dec 10, 2026 - KJWH: Added load_extracted_csv() wrapper around get_extracted_files() and read_nccsv() with optional/required file handling.
                          
 
     
@@ -820,3 +822,27 @@ def read_nccsv(filepath, parse_dates=True, return_metadata=True):
     if return_metadata:
         return metadata_lines, df
     return df
+
+def load_extracted_csv(prod, period, dataset, shapefile, data_type="STATS",
+                       required=True, return_path=False, verbose=False):
+
+    files = get_extracted_files(dataset, shapefile, prod=prod, period=period,
+        data_type=data_type, verbose=verbose)
+    
+
+    if not files:
+        if required:
+            raise FileNotFoundError(
+                f"❌ Required extracted file not found: "
+                f"dataset={dataset}, prod={prod}, period={period}, "
+                f"data_type={data_type}, shapefile={shapefile}"
+            )
+        if verbose:
+            print(f"  ℹ️ Optional file not found ({period}-{dataset}-{prod}-{data_type}). Skipping.")
+        return (None, None, None) if return_path else (None, None)
+
+    filepath = files[0] if isinstance(files, (list, tuple)) else files
+    if verbose:
+        print(f"  📖 Loading: {os.path.basename(filepath)}")
+    meta, df = read_nccsv(filepath)
+    return (meta, df, filepath) if return_path else (meta, df)
