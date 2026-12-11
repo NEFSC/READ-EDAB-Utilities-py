@@ -539,9 +539,9 @@ def preprocess_dataset(ds, prod, ds_name=None, verbose=False, **kwargs):
                     ds = ds.rename({v: clean_name})
                 target_vars.append(clean_name)
 
-    # --- PRIMARY PRODUCTIVITY (PPD) LOGIC ---
-    elif base_prod == 'PPD':
-        if verbose: print("  🌱 Detected Primary Productivity (PPD) product family...")
+    # --- PRIMARY PRODUCTIVITY (PP) LOGIC ---
+    elif base_prod == 'PP':
+        if verbose: print("  🌱 Detected Primary Productivity (PP) product family...")
         
         # 1. Check if we are reading already-derived stats (e.g., PP_VGPM_mean)
         derived_vars = [v for v in ds.data_vars if v.startswith('PP_') and v.endswith('_mean')]

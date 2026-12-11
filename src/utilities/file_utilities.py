@@ -725,7 +725,7 @@ def get_extracted_files(dataset, region_name, prod=None, period=None, data_type=
     Parameters:
         dataset (str): The dataset name (e.g., 'OCCCI').
         region_name (str): The extraction region/shapefile name (e.g., 'NES_EPU_NOESTUARIES').
-        prod (str, optional): The product to filter by (e.g., 'CHL', 'PPD').
+        prod (str, optional): The product to filter by (e.g., 'CHL', 'PP').
         period (str, optional): The period prefix to filter by (e.g., 'M', 'W', 'A').
         data_type (str, optional): The data type modifier (e.g., 'STATS', 'ANOM', 'ANNUAL').
         
@@ -756,7 +756,7 @@ def get_extracted_files(dataset, region_name, prod=None, period=None, data_type=
     else:
         dt_str = "*"
 
-    # Pattern accounts for flexible naming (e.g., M-OCCCI-PSC-ANOMS... or A_1998-NWA-OCCCI-PPD...)
+    # Pattern accounts for flexible naming (e.g., M-OCCCI-PSC-ANOMS... or A_1998-NWA-OCCCI-PP...)
     search_pattern = f"{p_str}*{dataset.upper()}*{prod_str}{dt_str}*.csv"
     
     if verbose: print(f"🔍 Searching for: {search_pattern}\n   in: {extract_dir}")

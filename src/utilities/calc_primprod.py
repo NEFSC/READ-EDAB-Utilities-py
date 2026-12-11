@@ -23,11 +23,11 @@ from utilities import dataset_defaults, get_daterange, get_default_product_datas
 
 
 """
-CALC_PRIMPROD create daily net primary productivity (PPD) files from daily satellite chlorophyll (CHL), sea surface temperature (SST), and photosynthetic active radiation (PAR) inputs.
+CALC_PRIMPROD create daily net primary productivity (PP) files from daily satellite chlorophyll (CHL), sea surface temperature (SST), and photosynthetic active radiation (PAR) inputs.
 It uses the Behrenfeld-Falkowski VGPM Model (1997) and a modified Eppley-based formulation to compute primary productivity.
 Main Functions:
     - run_pp_pipeline: Main function to run the full pipeline
-    - build_pp_date_map: Constructs a date→(CHL, SST, PAR, PPD) file path mapping and determines which files need to be processed
+    - build_pp_date_map: Constructs a date→(CHL, SST, PAR, PP) file path mapping and determines which files need to be processed
     - process_daily_pp: Runs the vgpm_models function using daily CHL, SST, PAR and Daylength inputs, adds metadata, and saves the data as a netcdf file
     - vgpm_models: Calculates primary productivity using VGPM and Eppley models
 
@@ -123,7 +123,7 @@ def validate_inputs(chl, sst, par, daylength):
 def build_pp_date_map(chl_dataset=None, sst_dataset=None, par_dataset=None, get_date_prod="CHL", map_subset=None, 
                       input_period='D', dates=None, overwrite=False, verbose=False, debug=False, **kwargs):
     """
-    Constructs a date→(CHL, SST, PAR, PPD) file path mapping using get_prod_files.
+    Constructs a date→(CHL, SST, PAR, PP) file path mapping using get_prod_files.
 
     Parameters:
         dates (list of str): List of dates (YYYYMMDD) to process.
@@ -132,7 +132,7 @@ def build_pp_date_map(chl_dataset=None, sst_dataset=None, par_dataset=None, get_
         map_subset (str): The subset region (e.g. NES, NWA) to subset the data 
         input_period (str): The period code (e.g. D, D7, W) of the input (and output) files
     Returns:
-        dict: Mapping of date → (chl_path, sst_path, par_path,ppd_output_path)
+        dict: Mapping of date → (chl_path, sst_path, par_path,pp_output_path)
     """
         
     # Get files
@@ -155,16 +155,16 @@ def build_pp_date_map(chl_dataset=None, sst_dataset=None, par_dataset=None, get_
     chl_map = {d: f for d, f in zip(chl_dates, chl_files) if d}
     sst_map = {d: f for d, f in zip(sst_dates, sst_files) if d}
     par_map = {d: f for d, f in zip(par_dates, par_files) if d}
-    #ppd_map = {d: f for d, f in zip(ppd_dates, ppd_files) if d}
-    # Build PPD file map
-    #output_dir = make_product_output_dir('CHL','PPD',dataset=chl_dataset,subset=subset)
-    output_dir = get_filepath('PPD',dataset=chl_dataset,map_subset=map_subset,getfilepath=True,make_dir=True)
-    ppd_map = {}
+    #pp_map = {d: f for d, f in zip(pp_dates, pp_files) if d}
+    # Build PP file map
+    #output_dir = make_product_output_dir('CHL','PP',dataset=chl_dataset,subset=subset)
+    output_dir = get_filepath('PP',dataset=chl_dataset,map_subset=map_subset,getfilepath=True,make_dir=True)
+    pp_map = {}
     up_to_date_count = 0
 
     for date in chl_dates:
-        filename = f"D_{date}-{info['dataset']}-{info['version']}-{info['dataset_grid']}-PPD.nc"
-        ppd_map[date] = os.path.join(output_dir, filename)
+        filename = f"D_{date}-{info['dataset']}-{info['version']}-{info['dataset_grid']}-PP.nc"
+        pp_map[date] = os.path.join(output_dir, filename)
 
     # Normalize get_date_prod
     prod_key = (get_date_prod or "CHL").upper()
@@ -188,13 +188,13 @@ def build_pp_date_map(chl_dataset=None, sst_dataset=None, par_dataset=None, get_
             chl_path = chl_map[date]
             sst_path = sst_map[date]
             par_path = par_map[date]
-            ppd_path = os.path.join(output_dir, f"D_{date}-{map_subset or 'GLOBAL'}-{info['dataset']}-PPD.nc")
+            pp_path = os.path.join(output_dir, f"D_{date}-{map_subset or 'GLOBAL'}-{info['dataset']}-PP.nc")
 
-            # Check if PPD file exists and is newer than all inputs
-            if os.path.exists(ppd_path):
-                ppd_mtime = os.path.getmtime(ppd_path)
+            # Check if PP file exists and is newer than all inputs
+            if os.path.exists(pp_path):
+                pp_mtime = os.path.getmtime(pp_path)
                 input_mtimes = [os.path.getmtime(p) for p in [chl_path, sst_path, par_path]]
-                is_up_to_date = all(ppd_mtime > m for m in input_mtimes)
+                is_up_to_date = all(pp_mtime > m for m in input_mtimes)
             else:
                 is_up_to_date = False
 
@@ -204,14 +204,14 @@ def build_pp_date_map(chl_dataset=None, sst_dataset=None, par_dataset=None, get_
             else:
                 if verbose: print(f"⏳ Need to process PP for {date}")
 
-            pp_data_map[date] = (chl_path, sst_path, par_path, ppd_path, is_up_to_date)
+            pp_data_map[date] = (chl_path, sst_path, par_path, pp_path, is_up_to_date)
         else:
             if verbose: print(f"⚠ Missing data for {date}: CHL {'✅' if date in chl_map else '❌'}  SST {'✅' if date in sst_map else '❌'}  PAR {'✅' if date in par_map else '❌'}")
 
     # --- FINAL MAP SUMMARY ---
     needs_update_count = len(pp_data_map) - up_to_date_count
     print("-" * 60)
-    print(f"📊 PRIMARY PRODUCTIVITY SUMMARY: PPD | DAILY | {map_subset or 'GLOBAL'}")
+    print(f"📊 PRIMARY PRODUCTIVITY SUMMARY: PP | DAILY | {map_subset or 'GLOBAL'}")
     print(f"✅ Up-to-date:  {up_to_date_count}/{len(pp_data_map)}")
     print(f"⏳ To process:  {needs_update_count} files")
     print("-" * 60)
@@ -403,8 +403,8 @@ def process_daily_pp(chl, sst, par, daylength, output_pp_file, verbose=False, hi
     attrs = attrs | get_temporal_metadata(ds=ds_out)
 
     # Product Specific Attributes
-    attrs["product_name"] = build_product_attributes("PPD")["long_name"]
-    attrs = attrs | get_summary_metadata("PPD")
+    attrs["product_name"] = build_product_attributes("PP")["long_name"]
+    attrs = attrs | get_summary_metadata("PP")
     attrs["references"] = get_reference_metadata(['VGPM_EPPLEY','KIRK','ZEU'],refs_only=True)
 
     # Source Metadata
@@ -469,7 +469,7 @@ def process_single_day(date, chl_file, sst_file, par_file, output_file, sst_ds, 
         sst_source = get_source_metadata(merged_info["SST"]["dataset"], dataset_version=merged_info["SST"]["version"], source_prefix="source_sst")
         par_source = get_source_metadata(merged_info["PAR"]["dataset"], dataset_version=merged_info["PAR"]["version"], source_prefix="source_par")
 
-        history = " ".join([f"{build_product_attributes('PPD')['long_name']} is calculated using the VGPM {get_reference_metadata('VGPM')[0]['citation']} and VGPM-EPPLEY {get_reference_metadata('VGPM_EPPLEY')[0]['citation']} models. ",
+        history = " ".join([f"{build_product_attributes('PP')['long_name']} is calculated using the VGPM {get_reference_metadata('VGPM')[0]['citation']} and VGPM-EPPLEY {get_reference_metadata('VGPM_EPPLEY')[0]['citation']} models. ",
                 f"The input chlorophyll file ({os.path.basename(chl_file)}) is from the {chl_source['source_chl_title']}. ",
                 f"The input sea surface temperature file ({os.path.basename(sst_file)}) is from the {sst_source['source_sst_title']}. ",
                 f"The input photosynthetic active radiation file ({os.path.basename(par_file)}) is from the {par_source['source_par_title']}. ",
@@ -512,7 +512,7 @@ def run_pp_pipeline(chl_dataset=None,
     Runs the full primary productivity pipeline:
     - Builds date→file map
     - Regrids SST and PAR in batch
-    - Processes daily CHL/SST/PAR into PPD outputs
+    - Processes daily CHL/SST/PAR into PP outputs
 
     Parameters:
         chl_dataset, sst_dataset, par_dataset (str): Dataset identifiers
@@ -533,7 +533,7 @@ def run_pp_pipeline(chl_dataset=None,
         if verbose: print(f"ℹ️ No CHL dataset provided. Defaulting to: {chl_dataset}")
 
     if logfile in ["auto", True]:
-        logfile = generate_logfile_path("prim_prod", prods=['PPD'], dataset=chl_dataset, env_dict=env)    
+        logfile = generate_logfile_path("prim_prod", prods=['PP'], dataset=chl_dataset, env_dict=env)    
         
     should_log = verbose or bool(logfile)
 
@@ -591,8 +591,8 @@ def run_pp_pipeline(chl_dataset=None,
             failed_tasks = []
             
             for date, info in pp_data_map.items():
-                chl_path, sst_path, par_path, ppd_path, up_to_date = info
-                file_name = os.path.basename(ppd_path)
+                chl_path, sst_path, par_path, pp_path, up_to_date = info
+                file_name = os.path.basename(pp_path)
                 
                 if up_to_date and not overwrite:
                     skipped_tasks.append(date)

@@ -191,7 +191,7 @@ def build_data_extraction_map(prod, period, shapefile, map_subset=None, data_typ
         is_nrt = meta.get('processing_level') == 'NRT' or file_name.upper().endswith('-NRT.NC')
         raw_ts = meta.get('timestamp') or meta.get('start_date')
         timestamp = pd.to_datetime(raw_ts).strftime('%Y-%m-%d') if raw_ts else None
-                
+
         needs_processing = True
         
         if not existing_df.empty and 'source_file' in existing_df.columns:
@@ -296,8 +296,8 @@ def process_single_extraction(file_path, target_var, shapefile=None, bbox=None, 
                     if 'ANNUAL' in data_type and ('Per_m2' in v_str or 'Valid_Periods' in v_str):
                         continue
                     
-                    # Handle 'PPD' alias mapping to 'PP_' variables natively
-                    is_match = (base_search == 'PPD' and v_str.upper().startswith('PP_')) or (base_search in v_str.upper())
+                    # Handle 'PP' alias mapping to 'PP_' variables natively
+                    is_match = base_search in v_str.upper()
                     
                     if is_match:
                         if expected_suffix:

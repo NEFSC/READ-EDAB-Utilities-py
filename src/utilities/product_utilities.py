@@ -54,7 +54,7 @@ def product_defaults():
         'CHL': ('CHL','OCCCI', 'SOURCE'),
         'CHLOR_A': ('CHLOR_A','OCCCI','PRODUCTS'),
         'SST': ('SST','ACSPO', 'SOURCE'),
-        'PPD': ('PPD','OCCCI', 'PRODUCTS'),
+        'PP': ('PP','OCCCI', 'PRODUCTS'),
         'PSC': ('PSC','OCCCI', 'PRODUCTS'),
         'RRS': ('RRS','OCCCI', 'SOURCE'),
         'PAR': ('PAR','GLOBCOLOUR','SOURCE'),
@@ -117,7 +117,7 @@ def get_default_product_dataset(product_name):
 def get_base_product(subproduct_name):
     """
     Identifies the main product family from a subproduct name.
-    e.g., 'PSC_micro' -> 'PSC', 'PPD_VGPM' -> 'PPD', 'RRS_412' -> 'RRS'.
+    e.g., 'PSC_micro' -> 'PSC', 'PP_VGPM' -> 'PP', 'RRS_412' -> 'RRS'.
     """
     if not subproduct_name: return None
     
@@ -126,8 +126,8 @@ def get_base_product(subproduct_name):
     # 1. Primary Mapping Logic (Catch the known underscore prefixes)
     if subproduct_name.startswith('PSC_'):
         return 'PSC'
-    elif subproduct_name.startswith('PPD_') or subproduct_name.startswith('PP_'):
-        return 'PPD'
+    elif subproduct_name.startswith('PP_'):
+        return 'PP'
     elif subproduct_name.startswith('RRS_'):
         return 'RRS'
     elif subproduct_name.startswith('APH_'):

@@ -204,7 +204,7 @@ def process_single_year(year, input_files, output_file , input_period, stat_type
     
     debug = kwargs.get('debug', False)
     ds = None
-    prod = prod or "PPD"
+    prod = prod or "PP"
     
     try:
         if verbose: print(f"  📖 Opening {len(input_files)} files for {year}...")
@@ -213,7 +213,7 @@ def process_single_year(year, input_files, output_file , input_period, stat_type
         ds = ds.chunk({'time': -1}) # Consolidate the time dimension to prevent apply_ufunc core dimension errors
         
         # Resolve target variables dynamically
-        if prod.upper() == 'PPD':
+        if prod.upper() == 'PP':
             target_vars = [v for v in ds.data_vars if v.upper().startswith('PP_') and v.lower().endswith(stat_type.lower())]
         else:
             target_var = f"{prod}_{stat_type}"
@@ -317,18 +317,18 @@ def run_annual_pp_pipeline(dataset=None,
         Orchestrates the Annual Primary Productivity workflow across multiple products and years.
     """
     
-    prod = 'PPD'
+    prod = 'PP'
     map_subset = map_subset or "NWA" 
     input_periods = input_periods or ['M']
 
     original_stdout = sys.stdout 
 
     if not dataset:
-        dataset = get_default_product_dataset('PPD')
+        dataset = get_default_product_dataset('PP')
         if verbose: print(f"ℹ️ No dataset provided. Defaulting to: {dataset}")
         
     if logfile in ["auto", True]:
-        logfile = generate_logfile_path("annual_pp", prods=['PPD'], dataset=dataset, env_dict=env)    
+        logfile = generate_logfile_path("annual_pp", prods=['PP'], dataset=dataset, env_dict=env)    
             
     should_log = verbose or bool(logfile)
 

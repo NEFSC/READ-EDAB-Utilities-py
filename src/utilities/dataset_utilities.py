@@ -211,7 +211,7 @@ def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=
                 }
                 "EDAB_PRODUCTS": {
                     "GLOBAL_4KM_DAILY": {}
-                        "PPD": "/.../GLOBAL_4KM_DAILY/PPD",
+                        "PP": "/.../GLOBAL_4KM_DAILY/PP",
                     "NES_4KM_DAILY": {}
                         "PSC": "/.../NES_4KM_STATS/PSC",
                     }
