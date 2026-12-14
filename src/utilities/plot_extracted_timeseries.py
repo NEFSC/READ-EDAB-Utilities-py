@@ -3,12 +3,270 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
+import matplotlib.patches as mpatches
 from utilities import bootstrap_environment, get_extracted_files, load_extracted_csv, get_default_climatology_range
 from utilities import (
     assign_plot_x, SEASON_COLORS, MONTH_ABBRS,get_month_ticks,
-    compute_temporal_climatology, resolve_subareas_and_years,
+    compute_temporal_climatology, resolve_subareas_and_years, resolve_plot_vars,
     get_default_ylim, get_product_plot_info,plot_climatology_shading,compute_monthly_trends
 )
+
+PSC_COLORS = {
+    "micro_fill": "#a8dfc4",   # soft green (climatology)
+    "nano_fill":  "#fcd5be",   # soft peach (climatology)
+    "pico_fill":  "#b5e3f8",   # soft sky blue (climatology)
+    "micro_line": "#35a86b",   # bold green (target year Micro)
+    "nano_line":  "#f47a42",   # bold orange (target year Micro + Nano)
+}
+
+
+def _resolve_psc_fraction_cols(df, stat="Median", micro_col=None, nano_col=None, pico_col=None):
+    """Auto-detects FMICRO, FNANO, and FPICO stat columns in an extracted PSC DataFrame."""
+    cols = list(df.columns)
+    stat_l = stat.lower()
+
+    def _find(explicit, token):
+        if explicit:
+            return explicit
+        matches = [c for c in cols if token in c.upper() and c.lower().endswith(f"_{stat_l}")]
+        if not matches:
+            raise KeyError(f"Could not find '*{token}*_{stat}' column in DataFrame.")
+        return matches[0]
+
+    return (
+        _find(micro_col, "FMICRO"),
+        _find(nano_col,  "FNANO"),
+        _find(pico_col,  "FPICO"),
+    )
+
+def _draw_psc_panel(
+    ax,
+    sa_df,
+    subarea,
+    year,
+    period="W",
+    micro_col=None,
+    nano_col=None,
+    pico_col=None,
+    clim_range=None,
+    clim_stat="median",
+    as_percent=False,
+    show_xlabel=True,
+    label_inside=True,
+):
+    """Draws a single Phytoplankton Size Class fraction panel onto `ax`."""
+    scale = 100.0 if as_percent else 1.0
+
+    # 1. Climatology for each size class
+    c_micro, _, clim_yrs = compute_temporal_climatology(
+        sa_df, period=period, var_name=micro_col, clim_range=clim_range, clim_stat=clim_stat
+    )
+    c_nano, _, _ = compute_temporal_climatology(
+        sa_df, period=period, var_name=nano_col, clim_range=clim_range, clim_stat=clim_stat
+    )
+    c_pico, _, _ = compute_temporal_climatology(
+        sa_df, period=period, var_name=pico_col, clim_range=clim_range, clim_stat=clim_stat
+    )
+
+    clim = c_micro[["plot_x", "clim"]].rename(columns={"clim": "micro"}).merge(
+        c_nano[["plot_x", "clim"]].rename(columns={"clim": "nano"}), on="plot_x"
+    ).merge(
+        c_pico[["plot_x", "clim"]].rename(columns={"clim": "pico"}), on="plot_x"
+    ).sort_values("plot_x")
+
+    # Normalize climatology so Micro + Nano + Pico sums exactly to 1.0 (or 100)
+    c_total = clim["micro"] + clim["nano"] + clim["pico"]
+    c_micro_y = (clim["micro"] / c_total) * scale
+    c_nano_top = ((clim["micro"] + clim["nano"]) / c_total) * scale
+    c_top = np.full(len(clim), scale)
+
+    # 2. Stacked climatology background
+    ax.fill_between(clim["plot_x"], 0, c_micro_y, color=PSC_COLORS["micro_fill"], alpha=0.85, zorder=1)
+    ax.fill_between(clim["plot_x"], c_micro_y, c_nano_top, color=PSC_COLORS["nano_fill"], alpha=0.85, zorder=1)
+    ax.fill_between(clim["plot_x"], c_nano_top, c_top, color=PSC_COLORS["pico_fill"], alpha=0.85, zorder=1)
+
+    # 3. Target year solid lines (Micro, and Micro + Nano)
+    yr_df = sa_df[sa_df["Date_dt"].dt.year == year].sort_values("Date_dt").copy()
+    if not yr_df.empty:
+        yr_df["plot_x"] = assign_plot_x(yr_df, period)
+        y_total = yr_df[micro_col] + yr_df[nano_col] + yr_df[pico_col]
+        y_micro = (yr_df[micro_col] / y_total) * scale
+        y_nano_top = ((yr_df[micro_col] + yr_df[nano_col]) / y_total) * scale
+
+        ax.plot(yr_df["plot_x"], y_micro, color=PSC_COLORS["micro_line"], linewidth=2.4, zorder=3)
+        ax.plot(yr_df["plot_x"], y_nano_top, color=PSC_COLORS["nano_line"], linewidth=2.4, zorder=3)
+
+    # 4. Axes & ticks
+    get_month_ticks(label_style="letter", n_major=12, position="mid", ax=ax)
+    ax.set_ylim(0, scale)
+    ax.set_ylabel("Percent" if as_percent else "Phytoplankton Size Fraction", fontsize=11)
+    ax.tick_params(axis="both", which="major", direction="in", length=6, top=True, right=True, labelsize=10)
+    if not show_xlabel:
+        ax.tick_params(axis="x", labelbottom=False)
+
+    if label_inside:
+        ax.text(
+            0.02, 0.93, subarea, transform=ax.transAxes,
+            fontsize=13, fontweight="bold", va="top", ha="left", zorder=5
+        )
+
+    return clim_yrs
+
+
+def plot_psc_fractions(
+    data_df,
+    year,
+    subareas,
+    period="W",
+    stat="Median",
+    micro_col=None,
+    nano_col=None,
+    pico_col=None,
+    clim_range=None,
+    clim_stat="median",
+    as_percent=False,
+    composite=False,           # False = single subarea, True = stacked multi-subarea panel
+    title=None,
+    save_path=None,
+    dpi=300,
+    show=True,
+):
+    """
+    Plots Phytoplankton Size Class fractions (Micro, Nano, Pico) for a target year
+    overlaid on the stacked climatology. Supports either a single subarea or a
+    vertical composite of multiple subareas.
+    """
+    period = period.upper().strip()
+    subarea_list = [subareas] if isinstance(subareas, str) else list(subareas)
+    micro_col, nano_col, pico_col = _resolve_psc_fraction_cols(
+        data_df, stat=stat, micro_col=micro_col, nano_col=nano_col, pico_col=pico_col
+    )
+
+    work = data_df.copy()
+    work["Date_dt"] = pd.to_datetime(work["Date"])
+
+    n_panels = len(subarea_list)
+    fig_height = 4.5 if n_panels == 1 else max(3.4 * n_panels, 6.0)
+    fig, axes = plt.subplots(n_panels, 1, figsize=(10, fig_height), sharex=True)
+    if n_panels == 1:
+        axes = [axes]
+
+    plotted_any = False
+    for idx, (ax, sa) in enumerate(zip(axes, subarea_list)):
+        sa_df = work[work["subarea"] == sa]
+        if sa_df.empty or sa_df[sa_df["Date_dt"].dt.year == year].empty:
+            print(f"⚠️ No {period} PSC data for {sa} in {year}.")
+            continue
+        _draw_psc_panel(
+            ax=ax, sa_df=sa_df, subarea=sa, year=year, period=period,
+            micro_col=micro_col, nano_col=nano_col, pico_col=pico_col,
+            clim_range=clim_range, clim_stat=clim_stat, as_percent=as_percent,
+            show_xlabel=(idx == n_panels - 1),
+            label_inside=(n_panels > 1),
+        )
+        plotted_any = True
+
+    if not plotted_any:
+        plt.close(fig)
+        return None
+
+    # Shared legend at bottom (matching the 1998 composite style)
+    handles = [
+        mpatches.Patch(color=PSC_COLORS["micro_line"], label="Microplankton"),
+        mpatches.Patch(color=PSC_COLORS["nano_line"],  label="Nanoplankton"),
+        mpatches.Patch(color=PSC_COLORS["pico_fill"],  label="Picoplankton"),
+    ]
+    fig.legend(
+        handles=handles, loc="lower center", ncol=3, frameon=False,
+        fontsize=11, bbox_to_anchor=(0.5, 0.01)
+    )
+
+    default_title = f"{year}" if n_panels > 1 else f"{subarea_list[0]} — {year} {period} Phytoplankton Size Fraction"
+    fig.suptitle(title or default_title, fontsize=14, fontweight="bold", y=0.98)
+    plt.tight_layout(rect=[0, 0.05, 1, 0.96])
+
+    if save_path:
+        if os.path.dirname(save_path):
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        fig.savefig(save_path, dpi=dpi, bbox_inches="tight")
+        print(f"💾 Saved: {save_path}")
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return fig
+
+def _run_psc_fractions(dataset, shapefile, output_dir, period="W",
+                       clim_range=None, clim_stat="median", stat="Median",
+                       subareas=None, years=None, as_percent=False,
+                       composite=False,           # False, True, or "both"
+                       micro_col=None, nano_col=None, pico_col=None,
+                       dpi=300, overwrite=False, show=False, verbose=False, **kwargs):
+    """
+    Batch handler for the 'psc_fractions' plot type.
+    `composite=False` saves one PNG per subarea per year;
+    `composite=True` saves one stacked multi-subarea PNG per year;
+    `composite="both"` saves both.
+    """
+    period = period.upper().strip()
+    resolved_clim_range = clim_range or get_default_climatology_range(dataset=dataset)
+
+    _, data_df, data_path = load_extracted_csv(
+        prod="PSC", period=period, dataset=dataset, shapefile=shapefile,
+        data_type="STATS", required=True, return_path=True, verbose=verbose
+    )
+
+    target_subareas, target_years = resolve_subareas_and_years(
+        data_df, subareas=subareas, years=years, date_col="Date"
+    )
+
+    base_output_dir = output_dir or os.path.join(os.path.dirname(data_path), "PLOTS")
+    plot_dir = os.path.join(base_output_dir, f"{period}_PSC_FRACTIONS")
+    os.makedirs(plot_dir, exist_ok=True)
+
+    run_individual = composite in (False, "both")
+    run_composite  = composite in (True, "both")
+    created, skipped = 0, 0
+
+    for yr in target_years:
+        # 1. Individual plots per subarea
+        if run_individual:
+            for sa in target_subareas:
+                fname = f"{period}-{dataset}-PSC-{sa}-{yr}-FRACTIONS.png"
+                save_path = os.path.join(plot_dir, fname)
+                if os.path.exists(save_path) and not overwrite:
+                    skipped += 1
+                    continue
+                fig = plot_psc_fractions(
+                    data_df=data_df, year=yr, subareas=sa, period=period, stat=stat,
+                    micro_col=micro_col, nano_col=nano_col, pico_col=pico_col,
+                    clim_range=resolved_clim_range, clim_stat=clim_stat,
+                    as_percent=as_percent, composite=False,
+                    save_path=save_path, dpi=dpi, show=show,
+                )
+                if fig is not None:
+                    created += 1
+
+        # 2. Composite plot stacking all target_subareas
+        if run_composite:
+            fname = f"{period}-{dataset}-PSC-{shapefile}-{yr}-FRACTIONS_COMPOSITE.png"
+            save_path = os.path.join(plot_dir, fname)
+            if os.path.exists(save_path) and not overwrite:
+                skipped += 1
+                continue
+            fig = plot_psc_fractions(
+                data_df=data_df, year=yr, subareas=target_subareas, period=period, stat=stat,
+                micro_col=micro_col, nano_col=nano_col, pico_col=pico_col,
+                clim_range=resolved_clim_range, clim_stat=clim_stat,
+                as_percent=as_percent, composite=True,
+                save_path=save_path, dpi=dpi, show=show,
+            )
+            if fig is not None:
+                created += 1
+
+    return {"created": created, "skipped": skipped, "output_dir": plot_dir}
 
 
 def plot_monthly_trends(
@@ -200,36 +458,44 @@ def _run_monthly_trends(dataset, shapefile, output_dir, prod="CHL",
     plot_dir = os.path.join(base_output_dir, f"M_{prod}_MONTHLY_TRENDS")
     os.makedirs(plot_dir, exist_ok=True)
 
+    target_vars = resolve_plot_vars(data_df, prod=prod, var_name=var_name)
+    pinfo = get_product_plot_info(prod)
+
     created, skipped = 0, 0
     all_trends = []
 
-    for sa in target_subareas:
-        fname = f"M-{dataset}-{prod}-{sa}-MONTHLY_TRENDS-{trend_method}.png"
-        save_path = os.path.join(plot_dir, fname)
+    for var_label, col_name in target_vars:
+        var_title_tag = f" ({var_label})" if len(target_vars) > 1 or var_label != prod else ""
 
-        if os.path.exists(save_path) and not overwrite:
-            skipped += 1
-            if verbose:
-                print(f"  ⏭️ Skipped (exists): {fname}")
-            continue
+        for sa in target_subareas:
+            fname = f"M-{dataset}-{var_label}-{sa}-MONTHLY_TRENDS-{trend_method}.png"
+            save_path = os.path.join(plot_dir, fname)
 
-        fig, t_df = plot_monthly_trends(
-            data_df=data_df,
-            subarea=sa,
-            prod=prod,
-            var_name=var_name,
-            clim_range=resolved_clim_range,
-            clim_stat=clim_stat,
-            trend_method=trend_method,
-            alpha=alpha,
-            ylim=ylim,
-            save_path=save_path,
-            dpi=dpi,
-            show=show,
-        )
-        if fig is not None:
-            created += 1
-            all_trends.append(t_df)
+            if os.path.exists(save_path) and not overwrite:
+                skipped += 1
+                if verbose:
+                    print(f"  ⏭️ Skipped (exists): {fname}")
+                continue
+
+            fig, t_df = plot_monthly_trends(
+                data_df=data_df,
+                subarea=sa,
+                prod=prod,
+                var_name=col_name,
+                clim_range=resolved_clim_range,
+                clim_stat=clim_stat,
+                trend_method=trend_method,
+                alpha=alpha,
+                ylim=ylim,
+                title=f"{sa} — Monthly {pinfo['title']}{var_title_tag} Trends ({trend_method.upper()}, p < {alpha})",
+                save_path=save_path,
+                dpi=dpi,
+                show=show,
+            )
+            if fig is not None:
+                created += 1
+                t_df.insert(2, "var_name", var_label)
+                all_trends.append(t_df)
 
     if save_summary_csv and all_trends:
         summary_df = pd.concat(all_trends, ignore_index=True)
@@ -648,39 +914,45 @@ def _run_all_years(dataset, shapefile, output_dir, prod="CHL", period="W",
     else:
         hl_tag = "_hl" + "_".join(str(y) for y in sorted(highlight_years))
 
-    created, skipped = 0, 0
-    for sa in target_subareas:
-        fname = f"{period}-{dataset}-{prod}-{sa}-ALL_YEARS-{background_style}{hl_tag}.png"
-        save_path = os.path.join(plot_dir, fname)
+    target_vars = resolve_plot_vars(data_df, prod=prod, var_name=var_name)
+    pinfo = get_product_plot_info(prod)
 
-        if os.path.exists(save_path) and not overwrite:
-            skipped += 1
-            if verbose:
-                print(f"  ⏭️ Skipped (exists): {fname}")
-            continue
-        
-        fig = plot_all_years(
-            data_df=data_df,
-            subarea=sa,
-            prod=prod,
-            period=period,
-            var_name=var_name,
-            clim_range=resolved_clim_range,
-            clim_stat=clim_stat,
-            shading=shading,
-            current_year=current_year,
-            prev_year=prev_year,
-            highlight_years=highlight_years,
-            highlight_colors=highlight_colors,
-            background_style=background_style,
-            ylim=ylim,
-            save_path=save_path,
-            dpi=dpi,
-            show=show,
-        )
-        
-        if fig is not None:
-            created += 1
+    created, skipped = 0, 0
+    for var_label, col_name in target_vars:
+        var_title_tag = f" ({var_label})" if len(target_vars) > 1 or var_label != prod else ""
+
+        for sa in target_subareas:
+            fname = f"{period}-{dataset}-{var_label}-{sa}-ALL_YEARS-{background_style}{hl_tag}.png"
+            save_path = os.path.join(plot_dir, fname)
+
+            if os.path.exists(save_path) and not overwrite:
+                skipped += 1
+                if verbose:
+                    print(f"  ⏭️ Skipped (exists): {fname}")
+                continue
+
+            fig = plot_all_years(
+                data_df=data_df,
+                subarea=sa,
+                prod=prod,
+                period=period,
+                var_name=col_name,
+                clim_range=resolved_clim_range,
+                clim_stat=clim_stat,
+                shading=shading,
+                current_year=current_year,
+                prev_year=prev_year,
+                highlight_years=highlight_years,
+                highlight_colors=highlight_colors,
+                background_style=background_style,
+                ylim=ylim,
+                title=f"{sa} — {period} {pinfo['title']}{var_title_tag}",
+                save_path=save_path,
+                dpi=dpi,
+                show=show,
+            )
+            if fig is not None:
+                created += 1
 
     return {"created": created, "skipped": skipped, "output_dir": plot_dir}
 
@@ -750,6 +1022,12 @@ def run_plotting_pipeline(
         # 6. Monthly SST trends with custom y-axis range
         run_plotting_pipeline(dataset="ACSPO", shapefile="NES_EPU_NOESTUARIES", plot_types="monthly_trends",
             prod="SST", trend_method="theil_sen", ylim=(0, 26),overwrite=True)
+
+        # 7. # Composite PNG per year stacking MAB, GB, GOM (0.0–1.0 fraction)
+        run_plotting_pipeline(dataset="OCCCI", shapefile="NES_EPU_NOESTUARIES", plot_types="psc_fractions", 
+            period="W", years=[2024, 2025], subareas=["MAB", "GB", "GOM"], composite=True,        # False for individual, True for composite, "both" for both
+            as_percent=False,      # True for 0–100% y-axis
+            overwrite=True)
     """
     dataset = dataset.upper().strip()
 
@@ -795,4 +1073,5 @@ PLOT_REGISTRY = {
     "chl_by_year":    _run_chl_by_year,
     "all_years":      _run_all_years,
     "monthly_trends": _run_monthly_trends,
+    "psc_fractions":  _run_psc_fractions,
 }

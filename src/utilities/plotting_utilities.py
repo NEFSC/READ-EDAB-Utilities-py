@@ -407,3 +407,42 @@ def compute_monthly_trends(
         })
 
     return pd.DataFrame(rows)
+
+def resolve_plot_vars(df, prod, var_name=None, default_stat="Median"):
+    """
+    Resolves one or more (var_label, col_name) pairs from an extracted DataFrame.
+    - If `var_name` is None: returns all `*{default_stat}` columns (e.g. PP_Eppley_Median, PP_VGPM_Median).
+    - If `var_name` is a str or list: resolves exact column names or base prefixes (e.g. 'PP_VGPM' -> 'PP_VGPM_Median').
+    """
+    cols = list(df.columns)
+    cols_lower = {c.lower(): c for c in cols}
+    suffix = f"_{default_stat}"
+    suffix_l = suffix.lower()
+
+    def _strip_stat(col):
+        for s in ("_Median", "_Mean", "_Min", "_Max", "_Stdev", "_Geom_Mean", "_Sum"):
+            if col.lower().endswith(s.lower()):
+                return col[:-len(s)]
+        return col
+
+    if var_name is not None:
+        req = [var_name] if isinstance(var_name, str) else list(var_name)
+        resolved = []
+        for item in req:
+            key = item.strip().lower()
+            if key in cols_lower:
+                col = cols_lower[key]
+            elif f"{key}{suffix_l}" in cols_lower:
+                col = cols_lower[f"{key}{suffix_l}"]
+            else:
+                avail = [c for c in cols if c.lower().endswith(suffix_l)]
+                raise KeyError(f"Column '{item}' not found. Available '{suffix}' columns: {avail}")
+            resolved.append((_strip_stat(col), col))
+        return resolved
+
+    # Auto-discover all matching stat columns
+    stat_cols = [c for c in cols if c.lower().endswith(suffix_l)]
+    if not stat_cols:
+        raise KeyError(f"No '*{suffix}' columns found in DataFrame for product '{prod}'.")
+
+    return [(_strip_stat(c), c) for c in stat_cols]
