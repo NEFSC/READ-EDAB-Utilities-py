@@ -5,58 +5,71 @@ env = bootstrap_environment(verbose=False)
 
 """
 Purpose:
-    DATASET_UTILITIES is a collection of utility functions for handling dataset specific tasks.
+    DATASET_UTILITIES is a collection of utility functions for managing dataset-level
+    defaults, resolving dataset root paths and directory trees, parsing dataset
+    metadata from file paths, and resolving target dataset grids.
 
 Main Functions:
-    - dataset_defaults: Returns the default/primary datatype location and product for each "source" dataset
-    - get_default_dataset_product: Returns the default product (e.g., SST, CHL) for a given dataset.
-    - get_datasets_path: Checks for the first valid input data directory from a given dictionary.
-    - get_dataset_products: Searches for products within the given SOURCE and PRODUCTS paths for a dataset
-    - parse_dataset_info: Extracts structured metadata from a full dataset path.
-    - resolve_dataset_grid: Resolves the appropriate dataset_grid folder for a given product within a dataset structure.
+    - dataset_defaults: Returns default version, grid, primary product, and start year for each gridded dataset.
+    - get_default_dataset_product: Returns the default product (e.g., 'SST', 'CHL') for a given dataset.
+    - get_datasets_path: Returns the validated root DATASETS directory from the active environment.
+    - get_dataset_dirs: Scans the root datasets directory for SOURCE, PRODUCTS, and EXTRACT folders.
+    - get_dataset_products: Builds a nested {source_type: {map_type: {product: path}}} inventory for a dataset.
+    - resolve_dataset_grid: Resolves the target dataset_grid folder and path for a product, period, and processing level.
+    - parse_dataset_info: Extracts structured metadata (dataset, version, type, grid, processing_level, product) from file or directory paths.
 
 Helper Functions:
-    - validate_inputs: Validates that input data arrays are xarray.DataArray and have matching shapes
-    
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    - None
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on September 18, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Sep 18, 2025 - KJWH: Moved dataset specific functions from file_utilities to dataset_utitlities
-    Mar 16, 2026 - KJWH: Updated parse_dataset_info(). 
-                            • It can now parse mixed file types 
-                            • It now caches dataset information to reduce overhead when working with a large number of files
-                            • It validates the dataset by matching it with the default datasets 
-    Oct 09, 2026 - KJWH: Updated resolve_dataset_grid() to remove data_type filtering and strictly filter by period codes only.
-    Oct 14, 2026 - KJWH: Add the dataset start year to the dataset_defaults() to allow for proper clamping of the climatology_range
-    Oct 15, 2026 - KJWH: Added a processing_level to the dataset_grid to distinguish between near-real-time (NRT) and reanalysis (RAN) files
-                         Updated resolve_dataset_grid and parse_dataset_info to handle the processing_level
-    Oct 19, 2026 - KJWH: Change get_datasets_source to get_datasets_path to avoid confusion with the SOURCE directories
-    Dec 08. 2026 - KJWH: Updated resolve_dataset_grid() to resolve grid ambiguity and isolate non-daily outputs:
-                            • Excluded SOURCE directories for non-daily periods (unless data_type='SOURCE' is explicitly requested) so stats/climatology outputs only resolve in PRODUCTS.
-                            • Added a GLOBAL_ grid preference tie-breaker (with _DAILY and _RAN/_NRT fallbacks) to resolve ambiguity when multiple source grids exist (e.g., BINNED_ vs. GLOBAL_).
-                            • Updated data_type filtering to use suffix matching so 'PRODUCTS' matches both PRODUCTS and EDAB_PRODUCTS directories.                   
 
+Modification History:
+    Sep 18, 2025 - KJWH: Moved dataset specific functions from file_utilities to dataset_utilities.
+    Mar 16, 2026 - KJWH: Updated parse_dataset_info().
+                         • It can now parse mixed file types
+                         • It now caches dataset information to reduce overhead when working with a large number of files
+                         • It validates the dataset by matching it with the default datasets
+    Oct 09, 2026 - KJWH: Updated resolve_dataset_grid() to remove data_type filtering and strictly filter by period codes only.
+    Oct 14, 2026 - KJWH: Added the dataset start year to dataset_defaults() to allow for proper clamping of the climatology_range.
+    Oct 15, 2026 - KJWH: Added a processing_level to the dataset_grid to distinguish between near-real-time (NRT) and reanalysis (RAN) files.
+                         Updated resolve_dataset_grid and parse_dataset_info to handle the processing_level.
+    Oct 19, 2026 - KJWH: Changed get_datasets_source to get_datasets_path to avoid confusion with the SOURCE directories.
+    Dec 08, 2026 - KJWH: Updated resolve_dataset_grid() to resolve grid ambiguity and isolate non-daily outputs:
+                         • Excluded SOURCE directories for non-daily periods (unless data_type='SOURCE' is explicitly requested) so stats/climatology outputs only resolve in PRODUCTS.
+                         • Added a GLOBAL_ grid preference tie-breaker (with _DAILY and _RAN/_NRT fallbacks) to resolve ambiguity when multiple source grids exist (e.g., BINNED_ vs. GLOBAL_).
+                         • Updated data_type filtering to use suffix matching so 'PRODUCTS' matches both PRODUCTS and EDAB_PRODUCTS directories.
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History, Main/Helper Functions),
+                         updated all function docstrings (Purpose, Input Parameters, Returns, Examples),
+                         and added section banners to match NOAA/NEFSC documentation style.
 """
+
+
+# --- DATASET DEFAULTS & ROOT PATHS ---
 
 def dataset_defaults():
     """
-    Returns the default/primary version, datatype and main product gridded datasets used in EDAB workflows.
+    Purpose:
+        Returns the default version, primary grid, primary product, and start year
+        for each gridded satellite or model dataset used in EDAB workflows.
 
-    Parameters:
-        No inputs
-    
+    Input Parameters:
+        None
+
     Returns:
-        Dictionary of default dataset specific data types and products
-    """
+        dict: Dictionary mapping uppercase dataset names (str) to 4-element tuples
+            `(version, default_grid, default_product, start_year)`.
 
-    # The default source data location and product for each dataset
+    Examples:
+        # Look up default metadata for OC-CCI
+        version, grid, prod, start_yr = dataset_defaults()["OCCCI"]
+    """
     dataset_info_map = {
         'ACSPO': ('V2.8.1','GLOBAL_2KM', 'SST',2000),
         'ACSPONRT': ('V2.8.1','GLOBAL_2KM', 'SST',2025),
@@ -73,19 +86,21 @@ def dataset_defaults():
 
     return dataset_info_map
 
+
 def get_default_dataset_product(dataset_name):
     """
-    Return the default product (e.g., SST, CHL) for a given dataset.
+    Purpose:
+        Returns the default primary product code (e.g., 'SST', 'CHL') for a given dataset.
 
-    Parameters:
+    Input Parameters:
         dataset_name (str): Name of the dataset (e.g., 'OCCCI', 'ACSPO').
 
     Returns:
-        The default product name for the specified dataset (str).
+        str: Default product name for the specified dataset.
 
-    Raises
-        KeyError - If the dataset is unknown.
-        ValueError - If the dataset entry does not contain a product field.
+    Examples:
+        # Get the primary product for ACSPO
+        prod = get_default_dataset_product("ACSPO")  # -> 'SST'
     """
     info = dataset_defaults()
     if dataset_name not in info:
@@ -99,78 +114,82 @@ def get_default_dataset_product(dataset_name):
         )
     return entry[2]
 
+
 def get_datasets_path(preferred=None,verbose=False):
     """
-    Checks for the first valid input data directory from a given dictionary.
-    
-    Parameters:
-        preferred (str, optional): A label indicating the preferred data source 
-                                   (e.g. 'network', 'laptop', 'server').
-        
-    Returns:
-        str: Path to the first existing data directory.
+    Purpose:
+        Retrieves and validates the root DATASETS directory path from the bootstrapped
+        environment dictionary.
 
-    Raises:
-        FileNotFoundError: If none of the provided directories exist.
+    Input Parameters:
+        preferred (str, optional): Legacy label indicating a preferred data source
+            (retained for backward compatibility). Default is None.
+        verbose (bool, optional): If True, prints the resolved dataset directory path. Default is False.
+
+    Returns:
+        str: Absolute path to the active DATASETS directory.
     """
-    
     dataset_path = env.get("dataset_path")
 
-    # Safety check to ensure the path exists (though env generation already checks this)
+    # Verify the configured path exists on disk
     if dataset_path and dataset_path.exists():
         if verbose:
             print(f"✓ Using dataset directory from environment: {dataset_path}")
-        # Returning as a string to maintain compatibility with your existing code
         return str(dataset_path)
 
     raise FileNotFoundError("No valid DATASETS directory found in the provided environment.")
 
-#--------------------------------------------------------------------------------------
+
+# --- DIRECTORY SCANNING & GRID RESOLUTION ---
+
 def get_dataset_dirs(dataset=None,verbose=True, datasets_dir=None):
     """
-    Search for subfolders within a directory and return a dictionary mapping
-    folder names to their full paths.
+    Purpose:
+        Walks the root datasets directory and returns a mapping of SOURCE, PRODUCTS,
+        and EXTRACT folder paths organized by dataset name.
 
-    Parameters:
-        root_dir (str): The directory to search.
-        verbose (bool): Whether to print status messages.
-        datasets_dir (str): Optional datasets directory 
+    Input Parameters:
+        dataset (str, optional): Specific dataset name to filter by (e.g., 'OCCCI').
+            If None, returns folders for all registered datasets. Default is None.
+        verbose (bool, optional): If True, prints directory scanning status messages. Default is True.
+        datasets_dir (str, optional): Override path to the root datasets directory.
+            Defaults to `get_datasets_path()` if None. Default is None.
 
     Returns:
-        dict: Dictionary with subfolder names as keys and full paths as values.
-              If dataset is provided, returns only its matching subfolders.
+        dict: If `dataset` is provided, returns `{folder_name: full_path}` for that dataset;
+            otherwise returns `{dataset_name: {folder_name: full_path}}`.
 
+    Examples:
+        # List all SOURCE and PRODUCTS folders for OC-CCI
+        dirs = get_dataset_dirs(dataset="OCCCI", verbose=False)
     """
     root_dir = datasets_dir if datasets_dir else get_datasets_path(verbose=verbose)
-    
+
     if verbose:
         print(f"🔍 SCANNING ROOT DIRECTORY: {root_dir}")
 
     dataset_info_map = dataset_defaults()
     results = {}
-    for dirpath, dirnames, _ in os.walk(root_dir): 
+    for dirpath, dirnames, _ in os.walk(root_dir):
         for dirname in dirnames:
             if dirname.startswith("SOURCE") or dirname.endswith("PRODUCTS") or dirname.__contains__("EXTRACT"):
                 full_path = os.path.join(dirpath, dirname)
-               
-                # Get top-level dataset name
+
+                # Extract top-level dataset name
                 relative_parts = os.path.relpath(full_path, root_dir).split(os.sep)
                 dataset_name = relative_parts[0] if relative_parts else os.path.basename(root_dir)
 
-                # Skip datasets not in dataset_info_map if no specific dataset is requested
                 if not dataset and dataset_name not in dataset_info_map:
                     continue
 
-                # Filter by dataset if specified
                 if dataset and dataset_name != dataset:
                     continue
-                
-                # Initialize nested dict if needed
+
                 if dataset_name not in results:
                     results[dataset_name] = {}
 
                 results[dataset_name][dirname] = full_path
-                        
+
     if dataset:
         if dataset not in results:
             raise ValueError(f"No matching folders found for dataset: {dataset}")
@@ -181,66 +200,50 @@ def get_dataset_dirs(dataset=None,verbose=True, datasets_dir=None):
 
     return results
 
-#--------------------------------------------------------------------------------------
+
 def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=None):
     """
-    Searches within the given SOURCE and OUTPUT paths for a dataset,
-    organizes the results into:
-        {
-            source_type: {
-                map_type: {
-                    product: path
-                }
-            }
-        }
+    Purpose:
+        Scans all SOURCE and PRODUCTS directories for a given dataset and organizes
+        available products into a nested `{source_type: {map_type: {product: path}}}`
+        inventory dictionary.
 
-    Parameters:
-        dataset (str): Top-level dataset folder name.
-        dataset_map (str, optional): Specific map type folder to scan (e.g., 'GLOBAL_4KM_DAILY','NES_2KM_STATS').
-        datasets_dir (str): Optional datasets directory
+    Input Parameters:
+        dataset (str): Top-level dataset folder name (e.g., 'OCCCI', 'GLOBCOLOUR').
+        dataset_map (str, optional): Optional substring filter for specific map/grid folders
+            (e.g., 'GLOBAL_4KM_DAILY', 'NES_2KM_STATS'). Default is None.
+        verbose (bool, optional): If True, prints warnings when SOURCE or PRODUCTS folders
+            are absent. Default is False.
+        datasets_dir (str, optional): Override path to the root datasets directory. Default is None.
 
     Returns:
-        dict: Nested dictionary grouped by source_type → map_type → product.
+        dict or None: Nested dictionary grouped by `source_type -> map_type -> product -> path`,
+            or None if the dataset or its folders cannot be found.
 
-            {
-                "SOURCE": {
-                    "GLOBAL_4KM_DAILY": {
-                        "CHL": "/.../GLOBAL_4KM_DAILY/CHL",
-                        "RRS": "/.../GLOBAL_4KM_DAILY/RRS"
-                    },
-                }
-                "EDAB_PRODUCTS": {
-                    "GLOBAL_4KM_DAILY": {}
-                        "PP": "/.../GLOBAL_4KM_DAILY/PP",
-                    "NES_4KM_DAILY": {}
-                        "PSC": "/.../NES_4KM_STATS/PSC",
-                    }
-                },
-                ...
-            }
+    Examples:
+        # Inspect all product folders available under OC-CCI
+        prods = get_dataset_products("OCCCI")
     """
-    # First, get all available SOURCE paths
+    # 1. Discover available SOURCE and PRODUCTS directories for this dataset
     all_sources = get_dataset_dirs(verbose=False, datasets_dir=datasets_dir)
-    
+
     if dataset not in all_sources:
         print(f"❌ {dataset} not found in available sources.")
         return None
-    
-    # Extract nested SOURCE and OUTPUT paths
-    # Dynamically find the first key containing 'SOURCE' and 'OUTPUT'
+
     source_data_path = next(
         (path for key, path in all_sources[dataset].items() if "SOURCE" in key),
         None
-        )    
+    )
     output_data_path = next(
         (path for key, path in all_sources[dataset].items() if "PRODUCTS" in key),
         None
-        )    
+    )
 
     if not source_data_path and not output_data_path:
         print(f"❌ No valid SOURCE or OUTPUT path found for '{dataset}'.")
         return None
-    
+
     if not source_data_path:
         if verbose:
             print(f"⚠ No 'SOURCE' path found for '{dataset}' – proceeding with PRODUCTS only.")
@@ -250,11 +253,9 @@ def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=
             print(f"⚠ No 'PRODUCTS' path found for '{dataset}' – proceeding with SOURCE only.")
 
     results = {}
-    
+
     def scan_data_path(base_path, tag):
-        """
-        Returns: {map_type: {product: path}}
-        """
+        """Scans a single SOURCE/PRODUCTS base path into {map_type: {product: path}}."""
         tag_results = {}
 
         for map_type in os.listdir(base_path):
@@ -265,7 +266,6 @@ def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=
             if not os.path.isdir(maptype_path):
                 continue
 
-            # Filter if user specified a single map type
             if dataset_map and dataset_map not in map_type:
                 continue
 
@@ -280,8 +280,7 @@ def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=
 
         return tag_results
 
-    # Scan both folders if available
-    # Scan each source key and preserve its label exactly
+    # 2. Scan each available source_type directory and preserve its label
     has_valid_path = False
 
     for source_type, base_path in all_sources[dataset].items():
@@ -300,6 +299,7 @@ def get_dataset_products(dataset, dataset_map=None, verbose=False, datasets_dir=
 
     return results
 
+
 def resolve_dataset_grid(dataset_products, prod,
                         data_type=None,
                         default_grid=None,
@@ -308,35 +308,28 @@ def resolve_dataset_grid(dataset_products, prod,
                         verbose=False,
                         provenance_log=None):
     """
-    Resolves the appropriate dataset_map folder for a given product within a dataset structure.
+    Purpose:
+        Resolves the appropriate `dataset_grid` folder and path for a given product
+        within a dataset's directory structure, filtering by data type, default grid,
+        period code, and SOURCE processing level ('NRT' or 'RAN').
 
-    This function searches across all dataset types (e.g., 'SOURCE', 'PRODUCTS') and identifies
-    which map folder (e.g., 'NES_4KM_DAILY', 'GLOBAL_4KM_MONTHLY') contains the requested product.
-    It supports filtering based on period codes (e.g., 'M', 'D3', 'YEAR').
+    Input Parameters:
+        dataset_products (dict): Nested dictionary returned by `get_dataset_products()`
+            with format `{dataset_type: {map_folder: {product: path}}}`.
+        prod (str): Logical product name to locate (e.g., 'CHL', 'PSC').
+        data_type (str, optional): Restrict search to a specific top-level folder type
+            (e.g., 'SOURCE', 'PRODUCTS'). Default is None.
+        default_grid (str, optional): Preferred grid prefix/name (e.g., 'GLOBAL_4KM_DAILY'). Default is None.
+        period (str, optional): Period code (e.g., 'D', 'M', 'D3') used to filter grid suffixes. Default is None.
+        processing_level (str, optional): 'NRT' or 'RAN' to distinguish SOURCE data streams. Default is None.
+        verbose (bool, optional): If True, prints the resolved grid name. Default is False.
+        provenance_log (dict, optional): Optional dictionary with a 'resolution_steps' list
+            for recording audit trail messages. Default is None.
 
-    Parameters
-    ----------
-        dataset_products (dict): Nested dictionary of dataset structure returned by get_dataset_products().
-                                 Format: {dataset_type: {map_folder: {product: path}}}
-        prod (str): The product name to locate (e.g., 'CHL', 'PSC').
-        default_grid (str, optional): Default map folder name (e.g., 'GLOBAL_4KM_DAILY'). Used for provenance logging.
-        period (str, optional): Period code (e.g., 'D', 'M', 'D3'). 
-        processing_level (str, optional): 'NRT' or 'RAN' to distinguish SOURCE data streams.
-        verbose (bool, optional): If True, prints resolution steps and decisions.
-        provenance_log (dict, optional): Dictionary to append resolution steps for debugging and audit trails.
-
-    Returns
-    -------
-    tuple
-        (dataset_grid, path) if resolved successfully.
-        (None, None) if no matching folder is found or ambiguity cannot be resolved.
-
-    Raises
-    ------
-    ValueError
-        If multiple folders contain the product and no resolution strategy succeeds.
+    Returns:
+        tuple: `(dataset_grid, path)` if resolved unambiguously, or `(None, None)` if no
+            matching folder exists for the requested product/period.
     """
-
     # 1. Gather all grids containing the product
     candidate_grids = []
     for dtype in dataset_products:
@@ -348,7 +341,7 @@ def resolve_dataset_grid(dataset_products, prod,
 
     if not candidate_grids:
         return None, None
-    
+
     # 2. Prioritize the default_grid if provided
     if default_grid:
         preferred_grids = [g for g in candidate_grids if default_grid in g[0]]
@@ -356,33 +349,33 @@ def resolve_dataset_grid(dataset_products, prod,
             candidate_grids = preferred_grids
             if provenance_log is not None:
                 provenance_log['resolution_steps'].append(f"Filtered candidates by default_grid='{default_grid}'")
-                            
-    # 3. STRICTLY filter by period (if provided)
+
+    # 3. Strictly filter by period (if provided)
     if period:
         p_info = get_period_info(period) if period else {}
         target_suffix = p_info.get('folder_name', period).upper()
-        
+
         period_grids = []
         for g in candidate_grids:
             grid_name, path, dtype = g
-            
+
             # Non-daily stats/clim outputs live only in PRODUCTS (ignore SOURCE monthly/etc. folders)
             if target_suffix != 'DAILY' and dtype == 'SOURCE' and data_type != 'SOURCE':
                 continue
-            
-            # Match standard ending OR ending followed by _NRT / _RAN
+
+            # Match standard ending or ending followed by _NRT / _RAN
             if grid_name.endswith(f"_{target_suffix}") or \
                grid_name.endswith(f"_{target_suffix}_NRT") or \
                grid_name.endswith(f"_{target_suffix}_RAN"):
                 period_grids.append(g)
-        
+
         if period_grids:
             candidate_grids = period_grids
         else:
-            # The product exists, but NOT for this period. Return None to trigger creation.
+            # The product exists, but not for this period; return None to trigger creation
             return None, None
 
-    # 4. Filter by processing_level (NRT or RAN) ONLY for SOURCE files
+    # 4. Filter by processing_level (NRT or RAN) only for SOURCE files
     if processing_level:
         level_grids = []
         for g in candidate_grids:
@@ -391,15 +384,14 @@ def resolve_dataset_grid(dataset_products, prod,
                 if grid_name.endswith(f"_{processing_level.upper()}"):
                     level_grids.append(g)
             else:
-                # Ignore processing_level filtering for PRODUCTS
                 level_grids.append(g)
-                
+
         if level_grids:
             candidate_grids = level_grids
             if provenance_log is not None:
                 provenance_log['resolution_steps'].append(f"Filtered candidates by processing_level='{processing_level}'")
 
-    # 5. Handle any remaining ambiguity
+    # 5. Handle any remaining ambiguity via tie-breakers
     if len(candidate_grids) > 1:
         # Tie-breaker 1: Default to RAN if both exist for SOURCE and neither was requested
         ran_grids = [g for g in candidate_grids if g[2] == 'SOURCE' and g[0].endswith('_RAN')]
@@ -407,56 +399,65 @@ def resolve_dataset_grid(dataset_products, prod,
             candidate_grids = ran_grids
 
     if len(candidate_grids) > 1:
-        # Tie-breaker 2: default to DAILY if no specific period was requested
+        # Tie-breaker 2: Default to DAILY if no specific period was requested
         daily_grids = [g for g in candidate_grids if '_DAILY' in g[0]]
         if daily_grids:
             candidate_grids = [daily_grids[0]]
 
     if len(candidate_grids) > 1:
-        # Raise an error if it still can't be resolved
         grids_found = [g[0] for g in candidate_grids]
         raise ValueError(f"❌ Ambiguous product location: '{prod}' found in multiple grids ({grids_found}). Please specify dataset_grid or processing_level.")
-    
+
     # 6. Return the single exact match (dropping the dtype helper item)
     if verbose:
         print(f"📦 Auto-resolved dataset_grid → {candidate_grids[0][0]}")
     return candidate_grids[0][:2]
 
+
+# --- PATH METADATA PARSING ---
+
 def parse_dataset_info(pathlist, base=None, verbose=False):
     """
-    Extract structured metadata from a full dataset path.
-    
-    Parameters:
-        path: str, full path to a dataset directory or file
-        base: str, optional base path to strip (e.g. from get_datasets_path())
-        verbose: bool, if True, prints debugging information about path splitting
+    Purpose:
+        Extracts structured dataset metadata (dataset, version, dataset_type,
+        dataset_grid, processing_level, and product) from one or more file or
+        directory paths, caching directory-level lookups for performance.
+
+    Input Parameters:
+        pathlist (str or list of str): Single path or list of file/directory paths to parse.
+        base (str, optional): Root datasets directory to strip before parsing.
+            Defaults to `get_datasets_path()` if None. Default is None.
+        verbose (bool, optional): If True, prints step-by-step path splitting debug output. Default is False.
 
     Returns:
-        dict: metadata including source name, version, resolution, product
+        dict or list of dict: Single metadata dict if `pathlist` is a str, or a list of
+            metadata dicts if `pathlist` is a list.
 
+    Examples:
+        # Parse dataset metadata from a single NetCDF path
+        meta = parse_dataset_info("/data/DATASETS/OCCCI/V6.0/SOURCE/GLOBAL_4KM_DAILY/CHL/file.nc")
     """
-
+    # 1. Resolve base path and initialize directory cache
     dataset_info = dataset_defaults()
 
     if base is None:
         base = get_datasets_path(verbose=False)
-    
+
     base = os.path.abspath(base)
-    
+
     dir_cache = {}
     results = []
 
     is_single_input = isinstance(pathlist, str)
     paths = [pathlist] if is_single_input else pathlist
 
+    # 2. Parse each path relative to base using cached directory lookups
     for path in paths:
-        # Normalize the path (removes trailing slashes)
         path = os.path.normpath(path)
-        
-        # Determine if it's a file or directory based on extension
-        if os.path.splitext(path)[1]:  
+
+        if os.path.splitext(path)[1]:
             dirname = os.path.dirname(path)
-        else:                          
+        else:
             dirname = path
 
         if verbose:
@@ -466,10 +467,8 @@ def parse_dataset_info(pathlist, base=None, verbose=False):
             print(f"3. Evaluated dir : {dirname}")
 
         if dirname not in dir_cache:
-            
-            # This is the exact line where the magic trick was happening
             abs_dir = os.path.abspath(dirname)
-            
+
             relative = abs_dir[len(base):].lstrip(os.sep) if abs_dir.startswith(base) else abs_dir
             parts = relative.split(os.sep)
 
@@ -509,5 +508,5 @@ def parse_dataset_info(pathlist, base=None, verbose=False):
                     "product": "UNKNOWN"
                 }
         results.append(dir_cache[dirname])
-        
+
     return results[0] if is_single_input else results

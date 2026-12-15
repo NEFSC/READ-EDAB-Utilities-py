@@ -11,81 +11,82 @@ env = bootstrap_environment(verbose=False)
 
 """
 Purpose:
-    FILE_UTILITIES is a collection of utility functions for handling file paths, directories, and permissions.
+    FILE_UTILITIES is a collection of utility functions for resolving dataset file paths,
+    discovering gridded NetCDF and extracted NCCSV files, parsing filename metadata,
+    checking file freshness/corruption, and managing file permissions.
 
 Main Functions:
-    - file_parser: Parses a list of input file paths into structured metadata
-    - get_file_dates: Extracts dates from a list of filenames
-    - file_make: Checks to see if a file exists and if it needs to be remade based on the mtimes of the input files
-    - set_file_permissions: Checks the permissions of a file and changes them if they don't match the desired permissions.
-    - corrupt_file_detector: Searches for corrupt files in a list of files
-    - get_filepath: Resolves the exact directory path for a product, optionally creating it if it doesn't exist.
-    - get_prod_files: Retrieves a list of NetCDF files for a specified product, optionally filtering by date range.
-    - read_nccsv: Reads nccsv files
-    - load_extracted_csv: Locates an extracted CSV via get_extracted_files() and loads its metadata and DataFrame using read_nccsv().
+    - file_parser: Parses a list of input file paths into structured dataset, date, and period metadata.
+    - get_file_dates: Extracts (start_date, end_date) tuples from a list of source or period-coded filenames.
+    - file_make: Checks whether an output file is missing or older than any of its input files.
+    - set_file_permissions: Checks and updates POSIX file permissions to a desired octal mode.
+    - corrupt_file_detector: Scans a list of NetCDF files for missing files, permission errors, or HDF5/NetCDF read corruption.
+    - get_filepath: Resolves (and optionally creates) the target directory path for a product, dataset, period, and subset.
+    - get_prod_files: Retrieves a sorted, deduplicated list of NetCDF files for a specified product, period, and optional date range.
+    - get_extracted_files: Retrieves matching extracted CSV files from a dataset's EXTRACTED_DATA directory.
+    - read_nccsv: Reads an ERDDAP NCCSV file, separating metadata header lines from the tabular DataFrame.
+    - load_extracted_csv: Locates an extracted CSV via get_extracted_files() and loads its metadata and DataFrame via read_nccsv().
 
 Helper Functions:
-    - verbose_trace: Internal function for conditional debug printing.
-    
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    - None
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on August 01, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
+
 Modification History:
-    Aug 01, 2025 - KJWH: Initial code written
-    Sep 10, 2025 - KJWH: Updated documentation
-    Sep 25, 2025 - KJWH: Added get_file_dates
-    Mar 20, 2026 - KJWH: Added corrupt_file_detector
-    Oct 09, 2026 - KJWH: Removed data_type from get_filepath 
-                         Now using data_type (STATS, ANOM, CLIM) as part of the search string for get_prod_files
-    Oct 14, 2026 - KJWH: Updated documentation
-                         Added climatology_range to file_parser output if applicable
-                         Updated get_filepath to handle the fourth (start year) value returned by dataset_defaults()
-    Oct 15, 2026 - KJWH: Changed verbose_trace to debug_trace and added debug flag to get_filepath and get_prod_files
-                         Implemented updates to work with the new processing_level to distinguish between near-real-time (NRT) and reanalysis (RAN) files
-                         get_filepath defaults to the RAN processing_level
-                         get_prod_files by default will look for both RAN and NRT files and retain the RAN files if there are duplicate dates
-    Oct 27, 2026 - KJWH: Added get_base_product() functionality to find the correct path for various "subproducts" (e.g. PSC_micro)
-                         Added get_base_product() functionality to get_prod_files so that it just finds the "subproduct" files if available and not duplicate files
+    Aug 01, 2025 - KJWH: Initial code written.
+    Sep 10, 2025 - KJWH: Updated documentation.
+    Sep 25, 2025 - KJWH: Added get_file_dates.
+    Mar 20, 2026 - KJWH: Added corrupt_file_detector.
+    Oct 09, 2026 - KJWH: Removed data_type from get_filepath.
+                         Now using data_type (STATS, ANOM, CLIM) as part of the search string for get_prod_files.
+    Oct 14, 2026 - KJWH: Updated documentation.
+                         Added climatology_range to file_parser output if applicable.
+                         Updated get_filepath to handle the fourth (start year) value returned by dataset_defaults().
+    Oct 15, 2026 - KJWH: Changed verbose_trace to debug_trace and added debug flag to get_filepath and get_prod_files.
+                         Implemented updates to work with the new processing_level to distinguish between near-real-time (NRT) and reanalysis (RAN) files.
+                         get_filepath defaults to the RAN processing_level.
+                         get_prod_files by default will look for both RAN and NRT files and retain the RAN files if there are duplicate dates.
+    Oct 27, 2026 - KJWH: Added get_base_product() functionality to find the correct path for various "subproducts" (e.g. PSC_micro).
+                         Added get_base_product() functionality to get_prod_files so that it just finds the "subproduct" files if available and not duplicate files.
                          Overhauled the file globbing loop in get_prod_files to use hierarchical, mutually exclusive fallback logic (exact subproduct match first, falling back to base product if empty) to eliminate duplicate file ingestion.
-    Oct 28, 2026 - KJWH: Added data_type flexibility for get_file_prods and get_filepath (e.g. could input either ANOM or ANOMS)
-                         Added the ability for get_filepath to find a reference_file for EXTRACT data_types if not provided
+    Oct 28, 2026 - KJWH: Added data_type flexibility for get_prod_files and get_filepath (e.g. could input either ANOM or ANOMS).
+                         Added the ability for get_filepath to find a reference_file for EXTRACT data_types if not provided.
     Nov 10, 2026 - KJWH: Optimized get_filepath() by pre-scanning directories with get_dataset_products() and passing the existing structure to resolve_dataset_grid(). This prevents the script from blindly templating paths and throwing false "Path not found" warnings for missing subset directories.
                          Removed a restriction in get_prod_files() that prevented /SOURCE/ datasets from falling back to base grids (e.g., GLOBAL). This allows the orchestrator to dynamically pull global files for in-memory subsetting when a pre-binned regional folder does not exist.
                          Resolved an IndexError in get_prod_files() by updating the date filtering logic to correctly reference the standardized two-element std_daterange array rather than the raw user input.
-    Nov 25, 2026 - KJWH: Added read_nccsv to read nccsv files
+    Nov 25, 2026 - KJWH: Added read_nccsv to read nccsv files.
     Dec 10, 2026 - KJWH: Added load_extracted_csv() wrapper around get_extracted_files() and read_nccsv() with optional/required file handling.
-                         
-
-    
-
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History, Main/Helper Functions),
+                         added missing docstrings for file_make() and load_extracted_csv(), and standardized all
+                         function docstrings (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC style.
 """
 import os
 from pathlib import Path
 
 def file_parser(files): 
     """
-    Parses a list of input file paths into structured metadata. 
-        • Uses parse_dataset_info() to extract dataset specific information
-        • Uses get_file_dates() to extract dates from the file names
-        • uses extract_period_code() to get period specific information
+    Purpose:
+        Parses one or more input file paths into structured metadata dictionaries by
+        combining `parse_dataset_info()`, `get_file_dates()`, and `extract_period_code()`.
 
-    Parameters:
-        files (list): List of strings containing full paths to .nc or similar files.
+    Input Parameters:
+        files (str or list of str): Single file path or list of full paths to NetCDF or similar files.
 
     Returns:
-        list[dict]: A list of dictionaries where each entry contains:
-            - full_file_path: The original path.
-            - directory/file_name/extension: Basic OS path info.
-            - dataset/version/product: Validated info from the directory structure.
-            - start_date/end_date: Temporal info from the file string.
-            - period_details: Nested dict of period codes and associated static info.
+        list of dict: List of metadata dictionaries (or empty dict if `files` is empty),
+            each containing 'full_file_path', 'directory', 'file_name', 'extension',
+            dataset/version/grid/product fields, 'start_date', 'end_date', and 'period_details'.
 
+    Examples:
+        # Parse dataset, date, and period metadata from a list of NetCDF paths
+        parsed = file_parser(nc_files)
     """
     if not files:
         return{}
@@ -147,28 +148,25 @@ def file_parser(files):
 
 def get_file_dates(files, source_format="yyyymmdd", period_format="%Y%m%d", placeholder=None):
     """
-    Extracts (start,end) dates from a list of filenames, dispatching to either:
-        • Uses get_period_dates() in batch for files starting with a known period code.
-        • Uses get_source_file_dates() in batch for all others.
-        • Preserves input order.
-        • Returns (placeholder, placeholder) for unmatched files.
+    Purpose:
+        Extracts (start_date, end_date) tuples from a list of filenames in batch,
+        dispatching period-coded files to `get_period_dates()` and raw source files
+        to `get_source_file_dates()` while preserving input order.
 
-    Parameters
-        files (list of str or Path): Paths or basenames of your files.
-        source_format (str): Format passed to get_source_file_dates(). default "yyyymmdd"
-        period_format (str): Format passed to extract_period_dates(). default "%Y%m%d"
-        placeholder (any): Value to use for start/end when extraction fails. Default is NA, but can be set to '' or None as needed.
+    Input Parameters:
+        files (list of str or Path): File paths or basenames to parse.
+        source_format (str, optional): Format passed to `get_source_file_dates()`. Default is 'yyyymmdd'.
+        period_format (str, optional): Format passed to `get_period_dates()`. Default is '%Y%m%d'.
+        placeholder (any, optional): Fallback value used in `(placeholder, placeholder)` when
+            date extraction fails. Default is None.
 
-    
-    Returns a dict mapping each input filename to a (start, end) tuple:
-        - Raw SOURCE files yield (date, date)
-        - PERIOD files yield (start_date, end_date)
-        - Files that fail both extractors map to (placeholder, placeholder)
+    Returns:
+        list of tuple: List of `(start_str, end_str)` tuples aligned with `files`.
+            Raw SOURCE files yield `(date, date)` and period files yield `(start_date, end_date)`.
 
-    
-    Returns
-    -------
-        list of tuple: [(start_str, end_str)] aligned with the input file order
+    Examples:
+        # Extract start and end dates from a mixed list of NetCDF files
+        date_tuples = get_file_dates(nc_files)
     """
     
     from utilities import period_info, get_period_dates, get_source_file_dates
@@ -212,6 +210,18 @@ def get_file_dates(files, source_format="yyyymmdd", period_format="%Y%m%d", plac
     return results
 
 def file_make(input_files, output_file):
+    """
+    Purpose:
+        Checks whether an output file needs to be created or regenerated by verifying
+        its existence and comparing its modification time against all input files.
+
+    Input Parameters:
+        input_files (list of str or Path): Input file paths used to generate `output_file`.
+        output_file (str or Path): Target output file path to check.
+
+    Returns:
+        bool: True if `output_file` is missing or older than any input file, False otherwise.
+    """
     output_path = Path(output_file)
     if not output_path.exists():
         print(f"↪ Output file missing: {output_file}, recreate")
@@ -227,12 +237,17 @@ def file_make(input_files, output_file):
 
 def set_file_permissions(filepath,desired_permissions=0o664):
     """
-    Checks the permissions of a file and changes them if they don't match
-    the desired permissions.
+    Purpose:
+        Inspects a file's POSIX permission bits and updates them via `os.chmod()`
+        if they do not match `desired_permissions`.
 
-    Args:
-        filepath (str): The path to the file.
-        desired_permissions (int): The desired permissions in octal format (e.g., 0o664).
+    Input Parameters:
+        filepath (str or Path): Path to the target file.
+        desired_permissions (int, optional): Desired permissions in octal format. Default is 0o664.
+
+    Returns:
+        str or None: Formatted POSIX permission string (e.g., '-rw-rw-r--') on success,
+            or None if an OS/permission error occurs.
     """
     try:
         # Get current file mode
@@ -261,7 +276,18 @@ def set_file_permissions(filepath,desired_permissions=0o664):
         print(f"An unexpected error occurred: {e}")
 
 def corrupt_file_detector(file_list):
-    """Deep-dives into a list of files to find specific 'bad' ones."""
+    """
+    Purpose:
+        Scans a list of NetCDF files for missing paths, unreadable permissions, or
+        truncated/corrupt HDF5 coordinate chunks by opening each file with xarray.
+
+    Input Parameters:
+        file_list (list of str or Path): File paths to inspect.
+
+    Returns:
+        list of tuple: List of `(filepath, error_reason)` tuples for each problematic file
+            (empty list if all files are readable and valid).
+    """
     issues = []
     for f in file_list:
         # Check 1: Does it exist?
@@ -289,9 +315,29 @@ def corrupt_file_detector(file_list):
 
 def get_filepath(prod, dataset=None, period='D', make_dir=False, verbose=False, debug=False, **kwargs):
     """
-    Resolves the exact directory path for a product.
-    If the product is new, uses the dataset's default product (e.g., CHL) as a template.
-    Optionally creates the directory if make_dir=True.
+    Purpose:
+        Resolves the exact directory path for a product, dataset, period, and spatial
+        subset. Templates new product or derived-period directories from the dataset's
+        default product when needed, and optionally creates the directory on disk.
+
+    Input Parameters:
+        prod (str): Logical product name (e.g., 'CHL', 'SST', 'PP', 'PSC_micro').
+        dataset (str, optional): Dataset name override (e.g., 'OCCCI', 'ACSPO').
+            Defaults to the product's default dataset if None. Default is None.
+        period (str, optional): Time period code (e.g., 'D', 'W', 'M'). Default is 'D'.
+        make_dir (bool, optional): If True, creates the resolved directory if it does not exist. Default is False.
+        verbose (bool, optional): If True, prints directory creation status messages. Default is False.
+        debug (bool, optional): If True, prints detailed path-resolution trace logs. Default is False.
+        **kwargs: Additional routing options including 'dataset_grid', 'map_subset',
+            'dataset_type', 'data_type' ('STATS', 'ANOM', 'EXTRACT'), 'processing_level'
+            ('RAN'/'NRT'), 'region_name', 'resolution', and 'datasets_dir'.
+
+    Returns:
+        str: Resolved directory path for the requested product and configuration.
+
+    Examples:
+        # Resolve and create the monthly NWA chlorophyll products directory
+        out_dir = get_filepath("CHL", dataset="OCCCI", period="M", map_subset="NWA", make_dir=True)
     """
     def debug_trace(msg):
         if debug: print(f"DEBUG [PATH - {prod}]: {msg}")
@@ -511,21 +557,28 @@ def get_filepath(prod, dataset=None, period='D', make_dir=False, verbose=False, 
 def get_prod_files(prod, dataset=None, period='D', data_type=None, verbose=False, debug=False, **kwargs):
     """
     Purpose:
-        Retrieves a list of NetCDF files for a specified product.
-        Relies on get_filepath() to resolve the correct directory.
+        Retrieves a chronologically sorted list of NetCDF files for a specified product,
+        dataset, period, and data type. Automatically handles RAN/NRT deduplication
+        (preferring RAN), subproduct-to-base fallbacks, and optional date-range filtering.
 
-    Required Parameters:
-        prod (str): Product name (e.g. 'CHL', 'PSC', 'SST').
-
-    Optional Parameters:
-        dataset (str): Dataset name (e.g. 'OCCCI', 'ACSPO'). Defaults to a product's default dataset.
-        period (str): Period code (e.g. 'D', 'M'). Defaults to 'D'.
-        data_type (str): File type modifier to distinguish output files (e.g., 'STATS', 'CLIM', 'ANOM').
-                         If None, inferred automatically from period_info.
-        verbose (bool): If True, prints file search paths.
+    Input Parameters:
+        prod (str): Logical product or subproduct name (e.g., 'CHL', 'PSC', 'SST', 'PP').
+        dataset (str, optional): Dataset name override (e.g., 'OCCCI', 'ACSPO').
+            Defaults to the product's default dataset if None. Default is None.
+        period (str, optional): Time period code (e.g., 'D', 'W', 'M'). Default is 'D'.
+        data_type (str, optional): Data type modifier (e.g., 'STATS', 'CLIM', 'ANOM').
+            Inferred automatically from `period` if None. Default is None.
+        verbose (bool, optional): If True, prints search paths and match counts. Default is False.
+        debug (bool, optional): If True, prints detailed file-discovery trace logs. Default is False.
+        **kwargs: Additional options forwarded to `get_filepath()` or filtering, including
+            'map_subset', 'dataset_type', 'processing_level', 'daterange', and 'datasets_dir'.
 
     Returns:
-        list: Sorted list of file paths matching the product and criteria.
+        list of str: Sorted list of matching NetCDF file paths (empty list if none found).
+
+    Examples:
+        # Retrieve all monthly OC-CCI CHL STATS files for 2020-2025
+        files = get_prod_files("CHL", dataset="OCCCI", period="M", data_type="STATS", daterange=[2020, 2025])
     """
     def debug_trace(msg):
         if debug: print(f"DEBUG [FILE - {prod}]: {msg}")
@@ -719,18 +772,23 @@ def get_prod_files(prod, dataset=None, period='D', data_type=None, verbose=False
 def get_extracted_files(dataset, region_name, prod=None, period=None, data_type=None, verbose=False):
     """
     Purpose:
-        Retrieves extracted CSV files from the dataset's EXTRACTED_DATA directory.
-        Bypasses the complex gridded NetCDF logic used in get_prod_files().
-        
-    Parameters:
-        dataset (str): The dataset name (e.g., 'OCCCI').
-        region_name (str): The extraction region/shapefile name (e.g., 'NES_EPU_NOESTUARIES').
-        prod (str, optional): The product to filter by (e.g., 'CHL', 'PP').
-        period (str, optional): The period prefix to filter by (e.g., 'M', 'W', 'A').
-        data_type (str, optional): The data type modifier (e.g., 'STATS', 'ANOM', 'ANNUAL').
-        
+        Retrieves extracted NCCSV/CSV files from a dataset's EXTRACTED_DATA directory
+        for a given region, optionally filtering by product, period, and data type.
+
+    Input Parameters:
+        dataset (str): Dataset name (e.g., 'OCCCI', 'ACSPO').
+        region_name (str): Extraction region or shapefile stem (e.g., 'NES_EPU_NOESTUARIES').
+        prod (str, optional): Product code to filter by (e.g., 'CHL', 'PP'). Default is None.
+        period (str, optional): Period prefix to filter by (e.g., 'M', 'W', 'A'). Default is None.
+        data_type (str, optional): Data type modifier (e.g., 'STATS', 'ANOM', 'ANNUAL'). Default is None.
+        verbose (bool, optional): If True, prints search patterns and file counts. Default is False.
+
     Returns:
-        list: Sorted list of matching .csv file paths.
+        list of str: Sorted list of matching `.csv` file paths (empty list if none found).
+
+    Examples:
+        # Find extracted monthly PP STATS CSVs for Northeast US EPUs
+        csvs = get_extracted_files("OCCCI", "NES_EPU_NOESTUARIES", prod="PP", period="M", data_type="STATS")
     """
     # 1. Resolve the target directory using our fixed get_filepath
     try:
@@ -771,21 +829,24 @@ def get_extracted_files(dataset, region_name, prod=None, period=None, data_type=
 
 def read_nccsv(filepath, parse_dates=True, return_metadata=True):
     """
-    Reads an ERDDAP NCCSV file, separating the metadata header lines from the
-    tabular data.
+    Purpose:
+        Reads an ERDDAP NCCSV file, cleanly separating metadata header lines
+        ('*GLOBAL*', '*DATA_TYPE*', '*END_METADATA*') from the tabular CSV payload.
 
-    Handles standard '*END_METADATA*' markers as well as '*GLOBAL*' and
-    '*DATA_TYPE*' attribute blocks without colliding with 'Date,*DATA_TYPE*,String'.
-
-    Parameters:
+    Input Parameters:
         filepath (str or Path): Path to the NCCSV file.
         parse_dates (bool, optional): If True and a 'Date' column exists, parses it
-                                      to pandas datetime. Default is True.
-        return_metadata (bool, optional): If True, returns (metadata_lines, df).
-                                          If False, returns only df. Default is True.
+            to pandas datetime. Default is True.
+        return_metadata (bool, optional): If True, returns `(metadata_lines, df)`;
+            if False, returns only `df`. Default is True.
 
     Returns:
-        tuple or pd.DataFrame: (metadata_lines, df) if return_metadata=True, else df.
+        tuple or pd.DataFrame: `(metadata_lines, df)` when `return_metadata=True`,
+            otherwise `df`.
+
+    Examples:
+        # Load metadata lines and DataFrame from an extracted NCCSV file
+        meta, df = read_nccsv("M-OCCCI-PP-STATS-NES_EPU_NOESTUARIES-EXTRACTED_DATA.csv")
     """
     with open(filepath, 'r', encoding='utf-8') as f:
         lines = f.readlines()
@@ -825,7 +886,31 @@ def read_nccsv(filepath, parse_dates=True, return_metadata=True):
 
 def load_extracted_csv(prod, period, dataset, shapefile, data_type="STATS",
                        required=True, return_path=False, verbose=False):
+    """
+    Purpose:
+        Convenience wrapper that locates an extracted CSV via `get_extracted_files()`
+        and loads its metadata header and DataFrame via `read_nccsv()`, with configurable
+        required/optional missing-file handling.
 
+    Input Parameters:
+        prod (str): Logical product code (e.g., 'CHL', 'SST', 'PP').
+        period (str): Period code (e.g., 'W', 'M', 'A').
+        dataset (str): Dataset name (e.g., 'OCCCI', 'ACSPO').
+        shapefile (str): Extraction region or shapefile stem (e.g., 'NES_EPU_NOESTUARIES').
+        data_type (str, optional): Data type modifier (e.g., 'STATS', 'ANOM', 'ANNUAL'). Default is 'STATS'.
+        required (bool, optional): If True, raises FileNotFoundError when no file is found;
+            if False, returns None placeholders. Default is True.
+        return_path (bool, optional): If True, appends the matched file path to the returned tuple. Default is False.
+        verbose (bool, optional): If True, prints file lookup and loading status messages. Default is False.
+
+    Returns:
+        tuple: `(meta, df)` if `return_path=False`, or `(meta, df, filepath)` if `return_path=True`.
+            Elements are `None` if `required=False` and no matching file is found.
+
+    Examples:
+        # Load monthly CHL STATS CSV and capture its file path
+        meta, df, csv_path = load_extracted_csv("CHL", "M", "OCCCI", "NES_EPU_NOESTUARIES", return_path=True)
+    """
     files = get_extracted_files(dataset, shapefile, prod=prod, period=period,
         data_type=data_type, verbose=verbose)
     

@@ -7,49 +7,65 @@ from utilities import dataset_defaults, get_dataset_products, parse_dataset_info
 
 """
 Purpose:
-    PRODUCT_UTILITIES is a collection of utility functions for handling "product" specific tasks.
+    PRODUCT_UTILITIES is a collection of utility functions for managing product-level
+    defaults, dataset routing, product family resolution, log-normal classification,
+    and source NetCDF internal variable mapping.
 
 Main Functions:
-    - product_defaults: Returns the default/primary dataset and datatype location for each product
-    - get_default_product_dataset: Returns the default dataset name for a given product.
-    - netcdf_product_defaults: Returns the data product name found in the original source netcdf files
-    - get_nc_prod: Returns internal variable name and metadata for a given dataset and product.
-    - get_prod_files: Get the files for the specified product.
-    - make_product_output_dir: Create the output path by replacing dataset_type and product, and create the directory if it does not exist.
+    - product_defaults: Returns the default/primary dataset and data-type location for each product.
+    - get_default_product_dataset: Returns the default dataset name for a given product or subproduct.
+    - get_base_product: Identifies the parent product family from a subproduct or statistical variable name.
+    - is_log_product: Identifies whether a product is log-normally distributed and requires ratio/log-difference anomalies.
+    - netcdf_product_defaults: Returns the mapping of logical product codes to internal source NetCDF variable names.
+    - get_nc_prod: Resolves the internal source NetCDF variable name for a given dataset and product.
 
 Helper Functions:
-    - validate_inputs: Validates that input data arrays are xarray.DataArray and have matching shapes
-    
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    - None
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on August 01, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Sep 18, 2025 - KJWH: Moved product specific functions from file_utilities to dataset_utitlities
-                         Overhauled get_prod_files to by more dynamic and find STATS files based on the period code
-    Oct 21, 2026 - KJHW: Added get_default_product_dataset function to quickly get the default dataset for a given product
-    Oct 27, 2026 - KJWH: Added get_base_product function to identify the main product family from a subproduct name
-                         Updated get_default_product_dataset to route through get_base_product, allowing subproducts to successfully inherit their parent family's default dataset.
-    Oct 28, 2026 - KJWH: Added is_log_product() to indicate which products are log-normally distributed
 
+Modification History:
+    Sep 18, 2025 - KJWH: Moved product specific functions from file_utilities to dataset_utilities.
+                         Overhauled get_prod_files to be more dynamic and find STATS files based on the period code.
+    Oct 21, 2026 - KJWH: Added get_default_product_dataset function to quickly get the default dataset for a given product.
+    Oct 27, 2026 - KJWH: Added get_base_product function to identify the main product family from a subproduct name.
+                         Updated get_default_product_dataset to route through get_base_product, allowing subproducts to successfully inherit their parent family's default dataset.
+    Oct 28, 2026 - KJWH: Added is_log_product() to indicate which products are log-normally distributed.
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History, Main/Helper Functions),
+                         updated all function docstrings (Purpose, Input Parameters, Returns, Examples),
+                         and added section banners to match NOAA/NEFSC documentation style.
 """
+
+
+# --- PRODUCT & DATASET DEFAULTS ---
+
 def product_defaults():
     """
-    Returns the default/primary dataset and datatype location for each product
+    Purpose:
+        Returns the default product-to-dataset routing table mapping each logical product
+        code to its canonical product name, primary dataset, and base data location
+        ('SOURCE' or 'PRODUCTS').
 
-    Parameters:
-        No inputs
-    
+    Input Parameters:
+        None
+
     Returns:
-        Dictionary of default dataset specific data types and products
-    """
+        dict: Dictionary mapping uppercase product codes (str) to 3-element tuples
+            `(canonical_product, default_dataset, data_location)`.
 
-    # The default product name, dataset and source data location product
+    Examples:
+        # Look up the default routing tuple for chlorophyll-a
+        defaults = product_defaults()
+        prod_name, dataset, location = defaults["CHL"]
+    """
+    # The default product name, dataset, and source data location
     prod_info_map = {
         'CHL': ('CHL','OCCCI', 'SOURCE'),
         'CHLOR_A': ('CHLOR_A','OCCCI','PRODUCTS'),
@@ -83,47 +99,66 @@ def product_defaults():
 
     return prod_info_map
 
+
 def get_default_product_dataset(product_name):
     """
-    Returns the default dataset name for a given product.
+    Purpose:
+        Resolves the default dataset name for a given product or subproduct by routing
+        through `get_base_product()` and `product_defaults()`.
 
-    Parameters:
-        product_name (str): Name of the product (e.g., 'CHL', 'SST').
+    Input Parameters:
+        product_name (str): Logical product or subproduct name (e.g., 'CHL', 'SST', 'PP_VGPM').
 
     Returns:
-        The default dataset name for the specified product (str).
+        str: Default dataset name associated with the product family (e.g., 'OCCCI', 'ACSPO').
 
-    Raises:
-        KeyError - If the product is unknown.
-        ValueError - If the product entry does not contain a dataset field.
+    Examples:
+        # Retrieve the default dataset for Primary Productivity
+        ds = get_default_product_dataset("PP_VGPM")
     """
+    # 1. Resolve base product family and validate against product_defaults
     info = product_defaults()
-    # Route the requested product to its base family
     base_prod = get_base_product(product_name)
-    
+
     if base_prod not in info:
         raise KeyError(f"Unknown product '{base_prod}'. "
                        f"Available products: {list(info.keys())}")
-    
+
+    # 2. Extract and return default dataset entry
     entry = info[base_prod]
     if len(entry) < 2:
         raise ValueError(
             f"Product '{prod_key}' does not contain a dataset entry. "
             f"Expected tuple of length ≥ 2, got: {entry}"
         )
-        
+
     return entry[1]
+
+
+# --- PRODUCT FAMILY & DISTRIBUTION CLASSIFICATION ---
 
 def get_base_product(subproduct_name):
     """
-    Identifies the main product family from a subproduct name.
-    e.g., 'PSC_micro' -> 'PSC', 'PP_VGPM' -> 'PP', 'RRS_412' -> 'RRS'.
+    Purpose:
+        Identifies the main parent product family from a subproduct or statistical
+        variable name (e.g., 'PSC_micro' -> 'PSC', 'PP_VGPM' -> 'PP', 'RRS_412' -> 'RRS').
+
+    Input Parameters:
+        subproduct_name (str): Product, subproduct, or statistical variable name.
+
+    Returns:
+        str or None: Uppercase base product code, or None if `subproduct_name` is empty/None.
+
+    Examples:
+        # Resolve parent family from a subproduct or stat column name
+        get_base_product("PP_VGPM")      # -> 'PP'
+        get_base_product("CHL_MEDIAN")   # -> 'CHL'
     """
     if not subproduct_name: return None
-    
+
     subproduct_name = subproduct_name.upper().strip()
-    
-    # 1. Primary Mapping Logic (Catch the known underscore prefixes)
+
+    # 1. Primary Mapping Logic (catch known underscore prefixes)
     if subproduct_name.startswith('PSC_'):
         return 'PSC'
     elif subproduct_name.startswith('PP_'):
@@ -136,59 +171,68 @@ def get_base_product(subproduct_name):
         return 'ADG'
     elif subproduct_name.startswith('BBB_'):
         return 'BBB'
-        
-    # 2. Fallback: Does it perfectly match a base product?
+
+    # 2. Fallback: exact match against registered base products
     defaults = product_defaults()
     if subproduct_name in defaults:
         return subproduct_name
-        
-    # 3. Last Resort: Can we guess by splitting off standard statistical suffixes?
+
+    # 3. Last Resort: strip standard statistical suffixes and re-check defaults
     stat_suffixes = ['_MEAN', '_MEDIAN', '_MAX', '_MIN', '_STD', '_SUM', '_VAR', '_COUNT', '_ANOM']
     for suffix in stat_suffixes:
         if subproduct_name.endswith(suffix):
             base_attempt = subproduct_name.replace(suffix, '')
             if base_attempt in defaults:
                 return base_attempt
-            
-    # Default to returning itself if no logic matches
+
+    # Default to returning itself if no rule matches
     return subproduct_name
+
 
 def is_log_product(prod):
     """
     Purpose:
-        Identifies whether a product is log-normally distributed and requires 
-        a ratio-based anomaly calculation instead of a standard difference.
+        Identifies whether a product is log-normally distributed and requires
+        a ratio/log-difference anomaly calculation instead of a standard arithmetic difference.
 
     Input Parameters:
-        prod (str): The logical product name (e.g., 'CHL', 'SST').
+        prod (str): Logical product or variable name (e.g., 'CHL', 'SST', 'PSC_FMICRO').
 
     Returns:
-        bool: True if the product requires log-anomaly (ratio) processing, False otherwise.
+        bool: True if the product requires log-normal (ratio/logdif) anomaly processing,
+            False otherwise.
+
+    Examples:
+        # Check distribution type before computing anomalies
+        is_log_product("CHL")         # -> True
+        is_log_product("PSC_FMICRO")  # -> False
     """
     v_upper = str(prod).upper()
-    
-    # 1. Explicitly exclude fractions (Standard Difference)
+
+    # 1. Explicitly exclude size-class fractions (standard arithmetic difference)
     if 'FMICRO' in v_upper or 'FNANO' in v_upper or 'FPICO' in v_upper:
         return False
-        
-    # 2. Define known log-normal indicators (Ratio)
+
+    # 2. Match known log-normal product indicators
     log_indicators = ['CHL', 'KD490', 'POC', 'PSC_MICRO', 'PSC_NANO', 'PSC_PICO', 'PP_']
-    
-    # Return True if any indicator is found in the variable name
+
     return any(ind in v_upper for ind in log_indicators)
+
+
+# --- SOURCE NETCDF VARIABLE MAPPING ---
 
 def netcdf_product_defaults():
     """
-    Returns the data product name found in the original source netcdf files
+    Purpose:
+        Returns the nested lookup dictionary mapping each dataset and logical product
+        code to the corresponding internal variable name found in raw source NetCDF files.
 
-    Parameters:
-        No inputs
-    
+    Input Parameters:
+        None
+
     Returns:
-        Dictionary of default dataset specific data types and products
+        dict: Nested dictionary of `{dataset_code: {product_code: nc_var_name}}`.
     """
-
-    # The default product name, dataset and source data location product
     return {
         'ACSPO': {
             'SST': 'sea_surface_temperature',
@@ -256,37 +300,44 @@ def netcdf_product_defaults():
         }
     }
 
-#--------------------------------------------------------------------------------------
+
 def get_nc_prod(dataset,product):
     """
-    Returns internal variable name and metadata for a given dataset and product.
+    Purpose:
+        Resolves the internal source NetCDF variable name for a given dataset and
+        logical product code, supporting exact and unambiguous substring matching.
 
-    Parameters:
-        dataset (str): Dataset key (e.g., 'GLOBCOLOUR')
-        product(str): Product key (e.g., 'CHL1')
+    Input Parameters:
+        dataset (str): Dataset key (e.g., 'OCCCI', 'GLOBCOLOUR', 'ACSPO').
+        product (str): Logical product key (e.g., 'CHL', 'SST', 'PAR').
 
     Returns:
-        dict with keys like 'var_name', 'source', 'frequency', or None if not found
+        str or None: Internal NetCDF variable name (e.g., 'chlor_a', 'CHL1_mean'),
+            or None if the dataset is unknown, no match is found, or the match is ambiguous.
+
+    Examples:
+        # Look up the internal chlorophyll variable name for OC-CCI
+        var_name = get_nc_prod("OCCCI", "CHL")  # -> 'chlor_a'
     """
+    # 1. Normalize keys and verify dataset exists
     dataset_name = dataset.upper()
     product_name = product.upper()
 
     dataset_map = netcdf_product_defaults()
 
-    # Check if dataset exists
     if dataset_name not in dataset_map:
         print(f"[ERROR] Dataset '{dataset_name}' not found.")
         return None
-    
+
     product_map = dataset_map[dataset_name]
 
-    # Exact match
+    # 2. Check for an exact product match
     if product_name in product_map:
         return product_map[product_name]
 
+    # 3. Fall back to unambiguous substring (fuzzy) match
     fuzzy_matches = []
 
-    # Fuzzy match: product_name vs product keys
     for key in product_map:
         if product_name in key or key in product_name:
             fuzzy_matches.append((key, product_map[key]))
@@ -301,4 +352,3 @@ def get_nc_prod(dataset,product):
     else:
         print(f"[ERROR] No match found for product '{product_name}' in dataset '{dataset_name}'.")
         return None
-                                                           

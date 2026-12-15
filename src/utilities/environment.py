@@ -5,13 +5,68 @@ from pathlib import Path
 from datetime import datetime
 import os
 
+"""
+Purpose:
+    ENVIRONMENT dynamically discovers and bootstraps local, network, and server
+    directory paths (Resources, DATASETS, Projects, metadata, lookup tables,
+    shapefiles, and satellite processing logs) for EDAB workflows.
+
+Main Functions:
+    - bootstrap_environment: Resolves and initializes all required environment paths relative to the active working directory or provided anchor path.
+
+Helper Functions:
+    - find_env_directory: Walks upwards and across sibling directories from an anchor path to locate a target directory.
+    - derive_dataset_path: Derives a matching DATASETS directory path from a Resources path while preserving casing.
+    - get_path: Returns the first existing Path from a dictionary of candidate directory paths.
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    Northeast Fisheries Science Center, Narragansett Laboratory.
+    This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
+    This routine is provided AS IS without any express or implied warranties whatsoever.
+
+Author:
+    This program was written on December 14, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
+
+Modification History:
+    Dec 14, 2026 - KJWH: Standardized module header, added missing docstrings for get_path(), derive_dataset_path(),
+                         and bootstrap_environment(), updated find_env_directory() docstring, and organized section
+                         banners and numbered comments to match NOAA/NEFSC documentation style.
+"""
+
+
+# --- PATH DISCOVERY HELPERS ---
+
 def get_path(dirs):
+    """
+    Purpose:
+        Iterates through a dictionary of labeled directory paths and returns the
+        first path that exists on disk.
+
+    Input Parameters:
+        dirs (dict): Dictionary mapping labels (str) to candidate directory paths (str or Path).
+
+    Returns:
+        Path or None: `Path` object for the first existing directory, or None if none exist.
+    """
     for label, path in dirs.items():
         if os.path.exists(path):
             return Path(path)
     return None
 
+
 def derive_dataset_path(resources_path: Path) -> Path:
+    """
+    Purpose:
+        Derives the sibling DATASETS directory path from a resolved Resources path
+        by replacing the 'resources' path segment while preserving its original casing.
+
+    Input Parameters:
+        resources_path (Path): Resolved Path object pointing to the Resources directory.
+
+    Returns:
+        Path: Validated Path object pointing to the derived DATASETS directory.
+    """
     parts = resources_path.parts
     new_parts = []
 
@@ -28,16 +83,29 @@ def derive_dataset_path(resources_path: Path) -> Path:
         raise FileNotFoundError(f"[BOOTSTRAP] Derived DATASETS path does not exist: {dataset_path}")
     return dataset_path
 
+
 def find_env_directory(anchor: Path, valid_names: list) -> Path:
-    """Searches upwards and sideways for a directory matching valid_names."""
+    """
+    Purpose:
+        Searches upwards through parent directories and sideways across sibling
+        directories starting from `anchor` to locate a directory matching any
+        case-insensitive name in `valid_names`.
+
+    Input Parameters:
+        anchor (Path): Starting directory path for the upward/sibling search.
+        valid_names (list of str): Candidate directory names to match (case-insensitive).
+
+    Returns:
+        Path or None: First matching directory `Path`, or None if no match is found.
+    """
     targets = [name.lower() for name in valid_names]
-    
+
     # Walk up the tree starting from the anchor
     for parent in [anchor] + list(anchor.parents):
         # 1. Is the current parent directory the target?
         if parent.name.lower() in targets:
             return parent
-        
+
         # 2. Sibling search: Are any children of this parent the target?
         try:
             for child in parent.iterdir():
@@ -46,10 +114,35 @@ def find_env_directory(anchor: Path, valid_names: list) -> Path:
         except PermissionError:
             # Safely ignore system directories we can't access during the search
             continue
-            
+
     return None
 
+
+# --- ENVIRONMENT BOOTSTRAP ---
+
 def bootstrap_environment(start_path=None, verbose=False):
+    """
+    Purpose:
+        Dynamically resolves and initializes all core EDAB environment directories
+        (Resources, DATASETS, Projects, workflow_resources, metadata, lookuptables,
+        shapefiles, and satellite processing logs) relative to `start_path` or the
+        current working directory.
+
+    Input Parameters:
+        start_path (str or Path, optional): Anchor path from which to begin directory
+            discovery. Defaults to `Path.cwd().resolve()` if None. Default is None.
+        verbose (bool, optional): If True, prints the resolved hostname, directory paths,
+            auto-creation warnings, and timestamp. Default is False.
+
+    Returns:
+        dict: Environment dictionary containing 'hostname', 'resources_path',
+            'dataset_path', 'projects_path', 'workflow_resources', 'metadata_path',
+            'lookuptable_path', 'shapefile_path', 'satlogs_path', and 'timestamp'.
+
+    Examples:
+        # Bootstrap the active environment and print resolved paths
+        env = bootstrap_environment(verbose=True)
+    """
     hostname = socket.gethostname()
 
     # 1. Use the provided path, or default to where the pipeline/project script is being executed
@@ -58,7 +151,7 @@ def bootstrap_environment(start_path=None, verbose=False):
     else:
         anchor_path = Path.cwd().resolve()
 
-    # 2. Dynamically resolve RESOURCES root
+    # 2. Dynamically resolve RESOURCES, DATASETS, and PROJECTS roots
     resources_path = find_env_directory(anchor_path, ["resources", "edab_resources"])
     if not resources_path:
         raise FileNotFoundError(f"[BOOTSTRAP] Resources directory not found relative to: {anchor_path}")
@@ -82,14 +175,14 @@ def bootstrap_environment(start_path=None, verbose=False):
         try:
             fallback_path.mkdir(parents=True, exist_ok=True)
             projects_path = fallback_path
-            if verbose: 
+            if verbose:
                 print(f"⚠ PROJECTS auto-created: {projects_path}")
         except PermissionError:
             projects_path = None
-            if verbose: 
+            if verbose:
                 print("⚠ PROJECTS path not found and cannot be created (Permission Denied). Proceeding without it.")
 
-    # 2. Resolve Operational Subdirectories inside Resources
+    # 3. Resolve operational subdirectories inside Resources
     operational_dirs = {
         "workflow_path": resources_path / "workflow_resources",
         "metadata_path": resources_path / "workflow_resources" / "metadata",
@@ -102,6 +195,7 @@ def bootstrap_environment(start_path=None, verbose=False):
         if not path.exists():
             path.mkdir(parents=True, exist_ok=True)
 
+    # 4. Print optional summary and return environment dictionary
     if verbose:
         print(f"[BOOTSTRAP] Hostname: {hostname}")
         print(f"[BOOTSTRAP] Resources path: {resources_path}")

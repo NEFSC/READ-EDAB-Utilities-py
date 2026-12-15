@@ -24,31 +24,34 @@ from utilities import (
 
 
 """
-Calculate the total annual Primary Productivity (mapped)
+Purpose:
+    CALC_ANNUAL_PP calculates mapped total annual Primary Productivity (both per square
+    meter and spatially integrated per pixel using geodesic pixel area) from periodic
+    (e.g., monthly, weekly, 8-day, or daily) satellite PP rate statistics.
 
-REQUIRED INPUTS:
-    pp (): Daily satellite georeference primary production (gC m⁻² d⁻¹)
+Main Functions:
+    - run_annual_pp_pipeline: Orchestrates the Annual Primary Productivity workflow across input periods and years.
+    - build_annual_pp_map: Discovers periodic STATS files, groups them by year, and evaluates output freshness.
+    - process_single_year: Opens a year's period files, computes annual sums and spatial integration, and writes NetCDF4 output.
 
-RETURNS:
-    pp_total   : Total annual primary production (gC m⁻² y⁻¹)
-    
+Helper Functions:
+    - compute_annual_sum: Counts valid observations, optionally gap-fills, applies time weights, sums annually, and masks low-coverage pixels.
+    - gap_fill_data: Interpolates missing data along a specified dimension (default 'time').
+    - DualLogger: Intercepts standard print statements and writes them to both the terminal and a persistent log file.
 
-REFERENCES:
-    
-
-COPYRIGHT: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
-AUTHOR:
-    This program was written on Oct 27, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
+Author:
+    This program was written on October 27, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
 
-MODIFICATION HISTORY:
-    Oct 27, 2026 - KJWH: Initial code written and adapted IDL code
-    
-
+Modification History:
+    Oct 27, 2026 - KJWH: Initial code written and adapted from IDL code.
+    Dec 14, 2026 - KJWH: Standardized module header (Purpose, Main/Helper Functions, Copyright, Modification History)
+                         and all function docstrings (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC style.
 """
 
 class DualLogger:
@@ -72,8 +75,25 @@ class DualLogger:
 def build_annual_pp_map(prod, input_period, dataset, map_subset, output_dir=None, overwrite=False, verbose=False, **kwargs):
     """
     Purpose:
-        Discovers all available input files for the specified period, groups them by year, 
-        and builds a processing map evaluating if the annual output file needs creation/updating.
+        Discovers all available periodic STATS input files for the specified product and
+        period, groups them chronologically by calendar year, and evaluates output file
+        freshness (mtime) to determine which years require processing.
+
+    Input Parameters:
+        prod (str): Logical product name (e.g., 'PP').
+        input_period (str): Input period code (e.g., 'M', 'W', 'D7', 'D8', 'D').
+        dataset (str): Dataset identifier (e.g., 'OCCCI').
+        map_subset (str): Regional subset code (e.g., 'NWA', 'NES').
+        output_dir (str, optional): Target directory for annual NetCDF outputs.
+            Auto-resolved via `get_filepath()` if None. Default is None.
+        overwrite (bool, optional): If True, marks all years for reprocessing regardless
+            of existing modification times. Default is False.
+        verbose (bool, optional): If True, prints file search and summary counts. Default is False.
+        **kwargs: Additional keyword arguments accepted for pipeline compatibility.
+
+    Returns:
+        dict: Dictionary keyed by integer year mapping each year to
+            `{'inputs': list, 'output': str, 'is_up_to_date': bool, 'file_exists': bool}`.
     """
     if output_dir is None:
         if output_dir is None:
@@ -142,7 +162,17 @@ def build_annual_pp_map(prod, input_period, dataset, map_subset, output_dir=None
 def gap_fill_data(da, dim='time', method='linear', limit=None, verbose=False):
     """
     Purpose:
-        Interpolates missing data along a specified dimension.
+        Interpolates missing (NaN) values in an xarray DataArray along a specified dimension.
+
+    Input Parameters:
+        da (xr.DataArray): Input data array to gap-fill.
+        dim (str, optional): Dimension along which to interpolate. Default is 'time'.
+        method (str, optional): Interpolation method passed to `interpolate_na()`. Default is 'linear'.
+        limit (int or None, optional): Maximum number of consecutive NaNs to fill. Default is None.
+        verbose (bool, optional): If True, prints gap-filling status. Default is False.
+
+    Returns:
+        xr.DataArray: Gap-filled DataArray with the same shape and coordinates as `da`.
     """
     if verbose: print(f"    🩹 Applying {method} gap-filling along '{dim}'...")
     return da.interpolate_na(dim=dim, method=method, limit=limit)
@@ -151,12 +181,24 @@ def gap_fill_data(da, dim='time', method='linear', limit=None, verbose=False):
 def compute_annual_sum(da, input_period, gap_fill=True, min_valid_fraction=0.75, verbose=False):
     """
     Purpose:
-        Computes the total annual sum from rate data.
-        1. Counts valid observations BEFORE gap filling.
-        2. Applies interpolation (optional).
-        3. Multiplies by the specific time-weight (e.g., days in month).
-        4. Sums across the year.
-        5. Masks pixels that did not meet the valid observation threshold.
+        Computes the total annual primary productivity per square meter (gC m-2 yr-1)
+        from periodic daily-rate data by counting valid observations before gap-filling,
+        applying period-specific day weights, summing across the year, and masking pixels
+        below `min_valid_fraction`.
+
+    Input Parameters:
+        da (xr.DataArray): Time-series DataArray of daily PP rates for a single calendar year.
+        input_period (str): Period code of `da` ('M', 'W', 'D7', 'D8', or daily).
+        gap_fill (bool, optional): If True, linearly interpolates missing values along 'time'
+            before summing. Default is True.
+        min_valid_fraction (float, optional): Minimum fraction (0 to 1) of expected periods
+            with valid (pre-gap-fill) observations required to retain a pixel. Default is 0.75.
+        verbose (bool, optional): If True, prints gap-filling details. Default is False.
+
+    Returns:
+        tuple: `(annual_sum_m2, valid_obs_count)` where `annual_sum_m2` is an `xr.DataArray`
+            of masked annual totals (gC m-2 yr-1) and `valid_obs_count` is an `xr.DataArray`
+            of valid pre-gap-fill period counts.
     """
     # 1. Count True Valid Observations (Before any interpolation)
     valid_obs_count = da.notnull().sum(dim='time', skipna=True)
@@ -198,8 +240,27 @@ def compute_annual_sum(da, input_period, gap_fill=True, min_valid_fraction=0.75,
 def process_single_year(year, input_files, output_file , input_period, stat_type, dataset, map_subset, verbose, prod, **kwargs):
     """
     Purpose:
-        Processes a single year: opens all period files, calculates the annual sum, 
-        integrates with pixel area, and writes the resulting NetCDF.
+        Processes a single calendar year of periodic PP files: opens the files, resolves
+        all matching PP model variables (e.g., PP_Eppley, PP_VGPM), computes annual sums
+        and geodesic pixel-area-integrated totals, attaches CF metadata, and writes the
+        resulting NetCDF4 file.
+
+    Input Parameters:
+        year (int): Target calendar year to process.
+        input_files (list of str): Chronologically sorted input NetCDF paths for `year`.
+        output_file (str): Destination NetCDF4 file path.
+        input_period (str): Input period code (e.g., 'M', 'W', 'D8').
+        stat_type (str): Statistical variable suffix to target (e.g., 'median', 'mean').
+        dataset (str): Dataset identifier (e.g., 'OCCCI').
+        map_subset (str): Regional subset code (e.g., 'NWA').
+        verbose (bool): If True, prints step-by-step progress.
+        prod (str): Logical product name (defaults to 'PP' if falsy).
+        **kwargs: Additional options including 'debug' (bool), 'gap_fill' (bool),
+            and 'min_valid_fraction' (float).
+
+    Returns:
+        tuple: `(success, error_msg)` where `success` is a bool and `error_msg` is
+            None on success or an error string on failure.
     """
     
     debug = kwargs.get('debug', False)
@@ -314,7 +375,32 @@ def run_annual_pp_pipeline(dataset=None,
                            **kwargs):
     """
     Purpose:
-        Orchestrates the Annual Primary Productivity workflow across multiple products and years.
+        Orchestrates the Annual Primary Productivity calculation pipeline across one or
+        more input periods and all available years, supporting incremental freshness checks,
+        parallel execution, and persistent DualLogger logging.
+
+    Input Parameters:
+        dataset (str, optional): Dataset identifier (e.g., 'OCCCI'). Defaults to the
+            default dataset for 'PP' if None. Default is None.
+        input_periods (list of str, optional): Input period code(s) to aggregate (e.g., ['M']).
+            Defaults to ['M'] if None. Default is None.
+        stat_type (str, optional): Statistical variable suffix to aggregate (e.g., 'median', 'mean').
+            Default is 'median'.
+        map_subset (str, optional): Regional subset code. Defaults to 'NWA' if None. Default is None.
+        overwrite (bool, optional): If True, regenerates annual files even if up-to-date. Default is False.
+        parallel_runs (int, optional): Number of parallel worker processes. Default is 1.
+        verbose (bool, optional): If True, prints detailed progress updates. Default is False.
+        debug (bool, optional): If True, prints full tracebacks on error. Default is False.
+        logfile (str or bool, optional): Path to log file, or 'auto'/True to autogenerate. Default is None.
+        **kwargs: Additional options forwarded to `build_annual_pp_map()` and `process_single_year()`
+            (e.g., 'gap_fill', 'min_valid_fraction', 'output_dir').
+
+    Returns:
+        None: Annual NetCDF4 files are written directly to disk.
+
+    Examples:
+        # Compute annual PP totals from monthly medians using 4 parallel workers
+        run_annual_pp_pipeline(dataset="OCCCI", input_periods=["M"], parallel_runs=4, logfile="auto", verbose=True)
     """
     
     prod = 'PP'

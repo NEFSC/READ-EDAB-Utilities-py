@@ -27,52 +27,61 @@ Helper Functions:
     - compute_dynamic_chunks: Calculates optimal chunk sizes across spatial dimensions for xarray datasets to maintain Dask performance.
     - hash_grid: Generates a unique MD5 hash for coordinate arrays to create reproducible and collision-proof weight filenames.
     - load_dataset: Robustly loads single or multiple NetCDF files into an xarray dataset using strict coordinate concatenation rules.
-    
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on August 01, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
+
 Modification History:
-    Aug 01, 2025 - KJWH: Initial code written
-                         Added gridding functions
-    Sep 03, 2025 - KJWH: Now regridding in batches
-    Sep 12, 2025 - KJWH: Changed gridding_utilities.py to mapping_utilities.py
-                         Added a subsetting function
-    Apr 17, 2026 - KJWH: Changed the max latitude of the NES map from 46.0 to 47.0
-    May 04, 2026 - KJWH: Added a latitude/lat and longitude/lon dataset coordinate name checks
-                         Updated the regridding chunks
-    May 20, 2026 - KJWH: Changed name from mapping_utilities.py to map_utilities.py
-    Jul 28, 2026 - KJWH: Moved the import xesmf to be inside the regridding function
-    Aug 18, 2026 - KJWH: xr.open_mfdataset now using combine and concat_dim inputs
-    Aug 20, 2026 - KJWH: Updated how the lat/lon values are handled when subsetting
-    Oct 16, 2026 - KJWH: Changed the output regrid weights file name
-                         Now subsetting to the map_subset before regridding
-    Nov 09, 2026 - KJWH: Added additional print statements to track regridding
-                         Forcing coordinates into memory for xESMF
-                         Closing the input file
-                         Renamed the output regridded weight file
+    Aug 01, 2025 - KJWH: Initial code written.
+                         Added gridding functions.
+    Sep 03, 2025 - KJWH: Now regridding in batches.
+    Sep 12, 2025 - KJWH: Changed gridding_utilities.py to mapping_utilities.py.
+                         Added a subsetting function.
+    Apr 17, 2026 - KJWH: Changed the max latitude of the NES map from 46.0 to 47.0.
+    May 04, 2026 - KJWH: Added latitude/lat and longitude/lon dataset coordinate name checks.
+                         Updated the regridding chunks.
+    May 20, 2026 - KJWH: Changed name from mapping_utilities.py to map_utilities.py.
+    Jul 28, 2026 - KJWH: Moved the import xesmf to be inside the regridding function.
+    Aug 18, 2026 - KJWH: xr.open_mfdataset now using combine and concat_dim inputs.
+    Aug 20, 2026 - KJWH: Updated how the lat/lon values are handled when subsetting.
+    Oct 16, 2026 - KJWH: Changed the output regrid weights file name.
+                         Now subsetting to the map_subset before regridding.
+    Nov 09, 2026 - KJWH: Added additional print statements to track regridding.
+                         Forcing coordinates into memory for xESMF.
+                         Closing the input file.
+                         Renamed the output regridded weight file.
     Nov 10, 2026 - KJWH: Updated load_dataset() to enforce coords='minimal' in the xarray.open_mfdataset arguments, resolving coordinate concatenation conflicts (and removed join/compat overrides that were fighting perfectly aligned grid data).
                          Forced eager evaluation of spatial coordinates (lat and lon.compute()) in regrid_dataset() to prevent xESMF crashes caused by lazy Dask arrays.
                          Fixed a 32-bit integer overflow memory crash by ensuring map_subset is correctly passed down from regrid_wrapper() to get_regrid_weights(), enforcing spatial cropping before matrix generation.
                          Appended the map_subset label to the output NetCDF filename in get_regrid_weights() to prevent global and regional weight matrices from overwriting each other in the cache.
                          Added target_ds.close() at the end of regrid_wrapper() to release file locks and free memory once the grid template is extracted.
-                         Updated history and documentation
+                         Updated history and documentation.
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History) and all function docstrings
+                         (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC documentation style.
 """
 
 def map_subset_defaults():
     """
-    Returns the default longitude and latitude coordinates for map subsets
+    Purpose:
+        Returns the default latitude and longitude bounding boxes for predefined
+        spatial map subsets ('NES', 'NWA', 'GLOBAL').
 
-    Parameters:
-        No inputs
-    
+    Input Parameters:
+        None
+
     Returns:
-        Dictionary of default dataset specific data types and products
+        dict: Nested dictionary mapping region keys (str) to dicts with keys
+            'lat_min', 'lat_max', 'lon_min', and 'lon_max'.
+
+    Examples:
+        # Retrieve NWA bounding box coordinates
+        bounds = map_subset_defaults()["NWA"]
     """
 
     # The default source data location and product for each dataset
@@ -86,16 +95,23 @@ def map_subset_defaults():
 
 def subset_dataset(ds, region, lat_name="lat", lon_name="lon"):
     """
-    Subsets an xarray Dataset or DataArray using predefined lat/lon bounds.
+    Purpose:
+        Spatially subsets an xarray Dataset or DataArray to a predefined regional
+        bounding box from `map_subset_defaults()`, handling descending latitudes
+        and 0-360 longitude wraparound automatically.
 
-    Parameters:
-        ds          : xarray.Dataset or xarray.DataArray
-        region.     : str — key from map_subset_defaults() (e.g., 'NES', 'NWA')
-        lat_name    : str — name of latitude coordinate in ds
-        lon_name    : str — name of longitude coordinate in ds
+    Input Parameters:
+        ds (xr.Dataset or xr.DataArray): Input gridded dataset or data array to crop.
+        region (str): Region key from `map_subset_defaults()` (e.g., 'NES', 'NWA').
+        lat_name (str, optional): Name of the latitude coordinate/dimension in `ds`. Default is 'lat'.
+        lon_name (str, optional): Name of the longitude coordinate/dimension in `ds`. Default is 'lon'.
 
     Returns:
-        Subsetted xarray object
+        xr.Dataset or xr.DataArray: Spatially subsetted xarray object.
+
+    Examples:
+        # Crop a global dataset to the Northwest Atlantic (NWA) region
+        ds_nwa = subset_dataset(ds, region="NWA")
     """
     bounds = map_subset_defaults().get(region)
     if bounds is None:
@@ -127,8 +143,17 @@ def subset_dataset(ds, region, lat_name="lat", lon_name="lon"):
 
 def compute_dynamic_chunks(ds: xr.Dataset, target_chunks: int = 32) -> dict:
     """
-    Compute dynamic chunk sizes for a dataset with shape (time, lat, lon),
-    aiming for ~target_chunks total across spatial dimensions.
+    Purpose:
+        Computes balanced spatial Dask chunk sizes for an xarray Dataset, targeting
+        approximately `target_chunks` total spatial chunks while preserving full
+        chunking along non-spatial dimensions (e.g., 'time').
+
+    Input Parameters:
+        ds (xr.Dataset): Input xarray Dataset containing 2 spatial dimensions (lat/lon).
+        target_chunks (int, optional): Approximate number of spatial chunks to create. Default is 32.
+
+    Returns:
+        dict: Dictionary mapping each dimension name in `ds` to its computed chunk size (int).
     """
     dims = list(ds.dims)
     shape = tuple(ds.sizes[dim] for dim in dims)
@@ -163,7 +188,17 @@ def compute_dynamic_chunks(ds: xr.Dataset, target_chunks: int = 32) -> dict:
     return chunks
 
 def hash_grid(ds):
-    """Hash lat/lon coordinates for reproducible weight filenames."""
+    """
+    Purpose:
+        Generates a deterministic MD5 hash from a dataset's 'lat' and 'lon' coordinate
+        arrays to create collision-free regridding weight filenames.
+
+    Input Parameters:
+        ds (xr.Dataset): Dataset containing 'lat' and 'lon' coordinates.
+
+    Returns:
+        str: Hexadecimal MD5 hash string representing the dataset's spatial grid.
+    """
     lat = ds["lat"].values
     lon = ds["lon"].values
     key = f"{lat.tobytes()}{lon.tobytes()}"
@@ -171,8 +206,20 @@ def hash_grid(ds):
     
 def load_dataset(path_or_paths):
     """
-    Loads a NetCDF dataset from a file, directory, or list of files.
-    Returns an xarray.Dataset.
+    Purpose:
+        Loads a single NetCDF file, a directory of NetCDF files, or a list of file
+        paths into an `xarray.Dataset` using consistent coordinate concatenation settings.
+
+    Input Parameters:
+        path_or_paths (str, Path, list, or tuple): Path to a single `.nc` file, a directory
+            containing `.nc` files, or a list/tuple of `.nc` file paths.
+
+    Returns:
+        xr.Dataset: Loaded xarray Dataset.
+
+    Examples:
+        # Load a list of daily NetCDF files along the time dimension
+        ds = load_dataset(nc_files)
     """
     mf_kwargs = {
         'combine': 'nested',
@@ -213,18 +260,30 @@ def get_regrid_weights(target_path, source_path,
                        map_subset=None
 ):
     """
-        Use Xesmf to create the regridding weights file based on the input datasets and return the full path of the weigths file.
+    Purpose:
+        Generates (or retrieves from cache) an xESMF regridding weights NetCDF file
+        mapping a source grid onto a target grid, optionally subsetting both grids
+        to `map_subset` before building the weight matrix.
 
-        Parameters:
-        - target_input: path to the dataset that the source datasets will be regridded to
-        - source_input: path to the dataset that will be regridded
-        - weights_dir: directory to store weight files
-        - method: interpolation type (for Xesmf)
-        - overwrite: if True, regenerate weight files
-        - target_label, source_labels: optional strings to override auto labels
+    Input Parameters:
+        target_path (str, Path, or list): Path(s) to the target grid dataset.
+        source_path (str, Path, or list): Path(s) to the source grid dataset.
+        weights_dir (str or Path, optional): Directory to cache weight files.
+            Defaults to `env["workflow_resources"] / "regrid_weights"`. Default is None.
+        method (str, optional): xESMF interpolation method (e.g., 'bilinear', 'nearest_s2d').
+            Default is 'bilinear'.
+        overwrite (bool, optional): If True, regenerates the weights file even if it exists. Default is False.
+        target_label (str, optional): Custom label for the target grid in the weights filename. Default is None.
+        source_label (str, optional): Custom label for the source grid in the weights filename. Default is None.
+        map_subset (str, optional): Regional subset key (e.g., 'NWA', 'NES') applied before
+            generating weights. Default is None.
 
-        Returns:
-        - the full path of the regrid weights file
+    Returns:
+        str: Full file path to the cached or newly generated xESMF weights NetCDF file.
+
+    Examples:
+        # Generate or load bilinear weights from ACSPO SST to OC-CCI CHL on the NWA grid
+        w_file = get_regrid_weights(chl_file, sst_file, map_subset="NWA")
     """
     import xesmf as xe
 
@@ -301,27 +360,26 @@ def regrid_dataset(
     variables: list[str] = None
 ) -> xr.Dataset:
     """
-    Regrid selected variables from source_ds onto the grid of target_ds.
-    
-    Parameters
-    ----------
-    source_ds : xr.Dataset
-        Dataset to regrid.
-    target_ds : xr.Dataset
-        Dataset whose grid defines the output.
-    variables : list of str, optional
-        Variables to regrid. If None, use all data_vars.
-    method : str
-        Regridding method: "bilinear", "nearest_s2d", etc.
-    reuse_weights : bool
-        Whether to cache and reuse weights between calls.
-    output_path : str
-        If provided, save the result to NetCDF at this path.
-    
-    Returns
-    -------
-    regridded : xr.Dataset
-        Dataset with regridded variables.
+    Purpose:
+        Regrids selected variables from `source_ds` onto the spatial grid of `target_ds`
+        using a precomputed xESMF weights file, preserving variable attributes and
+        applying dynamic post-regrid Dask chunking.
+
+    Input Parameters:
+        weights_file (str or Path): Path to the precomputed xESMF weights NetCDF file.
+        source_ds (xr.Dataset): Source dataset to regrid.
+        target_ds (xr.Dataset): Target dataset whose spatial grid defines the output.
+        method (str, optional): xESMF interpolation method (e.g., 'bilinear', 'nearest_s2d').
+            Default is 'bilinear'.
+        variables (str or list of str, optional): Specific data variable(s) to regrid.
+            If None, regrids all `source_ds.data_vars`. Default is None.
+
+    Returns:
+        xr.Dataset: Regridded xarray Dataset aligned to `target_ds` coordinates.
+
+    Examples:
+        # Regrid SST onto the OC-CCI grid using cached weights
+        sst_regridded = regrid_dataset(w_file, source_ds=sst_ds, target_ds=chl_ds, variables=["sea_surface_temperature"])
     """
 
     import xesmf as xe
@@ -386,14 +444,27 @@ def regrid_dataset(
 
 def regrid_wrapper(target_path, source_path, source_vars=None, daterange=None, map_subset=None):
     """
-    Wrapper function to regrid source dataset to target dataset grid.
-    Parameters:
-    - target_path: path to target dataset (file, dir, or list of files)
-    - source_path: path to source dataset (file, dir, or list of files)
-    - source_vars: list of variable names to regrid (default: all)
-    - daterange: tuple of (start_date, end_date) to subset source data by time
+    Purpose:
+        End-to-end wrapper that generates or loads xESMF regridding weights, opens
+        source and target datasets, optionally subsets spatially (`map_subset`) and
+        temporally (`daterange`), and returns the regridded xarray Dataset.
+
+    Input Parameters:
+        target_path (str, Path, or list): Path to target dataset (file, directory, or list of files).
+        source_path (str, Path, or list): Path to source dataset (file, directory, or list of files).
+        source_vars (str or list of str, optional): Variable name(s) to regrid.
+            Regrids all variables if None. Default is None.
+        daterange (tuple or list, optional): Date range specification passed to `get_dates()`
+            to temporally subset `source_ds`. Default is None.
+        map_subset (str, optional): Regional subset key (e.g., 'NWA', 'NES') applied prior
+            to weight generation and regridding. Default is None.
+
     Returns:
-    - regridded xarray.Dataset
+        xr.Dataset: Regridded xarray Dataset aligned to the target grid.
+
+    Examples:
+        # Regrid ACSPO SST to OC-CCI CHL grid over NWA for 2024
+        ds_out = regrid_wrapper(chl_file, sst_files, source_vars=["sea_surface_temperature"], map_subset="NWA")
     """
 
     # 1. Get the weights file

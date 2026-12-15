@@ -12,70 +12,80 @@ from utilities import get_dates, get_source_file_dates
 
 """
 Purpose:
-    PERIOD_UTILITIES is a collection of utility functions for handling "period code" specific tasks.
+    PERIOD_UTILITIES is a collection of utility functions for defining, validating,
+    parsing, generating, and mapping temporal period codes (daily, running windows,
+    ISO weekly, monthly, seasonal, annual, and climatology) across satellite workflows.
 
 Main Functions:
-    - get_token_lengths: Return canonical token length mapping for period parsing.
-    - period_info: Returns a dictionary mapping period codes to metadata for statistical processing.
-    - get_period_info: Returns a dictionary of named fields for a given period code from the period_info dictionary
-    - check_period: Validates a single period string
-    - extract_period_code: Extract the period code, the full period, date segments and the year(s) from a filename.
-    - get_period_dates: Extracts the period encoded in a filename (e.g. 'M_202204' or 'DD3_20220401_20220403') and returns the start and end dates of that period.
-    - date_to_daily_period: Convert a YYYYMMDD (or datetime/date) into a daily period token D_YYYYMMDD.
-    - get_clim_period: Returns the corresponding climatology period code for a given statistical period code.
-    - generate_periods: Generate all period tokens for a given period code and date range.
-    - map_inputs_to_period: Map validated input periods to a single output period token.
-    - get_period_sets: Generate output period tokens and input mappings for a given date range or list of files/dates.
-            
+    - get_default_climatology_range: Returns the default baseline year range (1991-2020), clamped to a dataset's start year if provided.
+    - get_token_lengths: Returns the canonical token-length mapping used for period regex parsing.
+    - period_info: Returns the master dictionary mapping period codes to statistical processing metadata.
+    - get_period_info: Returns a named metadata dictionary and compiled regex for one or all period codes.
+    - check_period: Validates a single period token string and returns structured match segments.
+    - extract_period_code: Extracts the period code, full period token, segments, years, and climatology range from filename(s).
+    - get_period_dates: Extracts the encoded period from filename(s) and returns (start_date, end_date) strings.
+    - get_clim_period: Returns the corresponding climatology baseline period code for a statistical period code.
+    - date_to_daily_period: Converts a YYYYMMDD string or date/datetime into a daily period token (D_YYYYMMDD).
+    - generate_periods: Generates all formatted output period tokens for a period code and date range.
+    - map_inputs_to_period: Maps validated input spans to a single canonical output period.
+    - get_period_sets: Orchestrates output period token generation and input-file mapping for a date range or file list.
 
 Helper Functions:
-    - build_regex (in period_info): Build a strict anchored regex based on file_format tokens.
-    - build_info (in period_info): Build the full info dictionary for a given period code, including the compiled regex.
-    - _fail (in check_period): Helper to return a standardized failure response.
-    - seg_value_for (in get_period_dates): Map token -> segment value (1-based occurrence).
-    - parse_yyyymmdd (in get_period_dates): Parses a date segment (YYYYMMDD) into a date object.
-    - parse_yyyymm (in get_period_dates): Parses a date segment (YYYYMM) into start and end date objects.
-    - token_indices (in get_period_dates): Convenience function to get token index list for a token.
-    - fail (in get_period_dates): Helper to record failure and optionally diagnostics.
-    - split_range_by_year(in generate_periods): Split a continuous date range into one (start, end) pair per calendar year.
-    - season_bounds (in map_inputs_to_period): Returns the start_date and end_date for standard meteorological 3‑month seasons.
-    - to_dt(x): Convert input string or datetime to datetime object.
-    - canonical_output_period(period_code, token): Convert a formatted output token into the needed canonical structure
+    - build_regex (in get_period_info): Builds a strict anchored regex from file_format tokens.
+    - build_info (in get_period_info): Builds the full named metadata dictionary for a period code.
+    - _fail (in check_period): Returns a standardized validation failure dictionary.
+    - seg_value_for / parse_yyyymmdd / parse_yyyymm / token_indices / fail (in get_period_dates): Segment parsing helpers.
+    - split_range_by_year (in generate_periods): Splits a continuous date range into per-calendar-year (start, end) pairs.
+    - season_bounds (in map_inputs_to_period): Returns (start_date, end_date) for standard 3-month seasons.
+    - to_dt / canonical_output_period (in get_period_sets): Converts tokens into canonical mapping structures.
 
-
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on August 01, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Sep 25, 2025 - KJWH: Moved period specific functions from statanom_utilities to period_utitlities
-    Sep 26, 2025 - KJWH: Created get_period_dates
-    Sep 29, 2025 - KJWH: Finalized get_period_dates function
-                         Created get_period_sets function and period_regex_debug
-    Feb 24, 2026 - KJWH: Fixed D3 and D8 parsing logic and regex error
-                         Added SEA and SEASON seasonal parsing logic and fixed regex error
-    Mar 11, 2026 - KJWH: Finalized get_period_sets()
-    Mar 12, 2026 - KJWH: Removed period_regex_debug() and is_leap_year() because no longer used
-                         Updated documentation
-    Apr 15, 2026 - KJWH: Added folder_name field to period_info() metadata and updated documentation
-    Oct 08, 2026 - KJWH: Added climatology_period_code field (for anomaly calculations)to period_info() metadata and updated documentation
-    Oct 09, 2026 - KJWH: get_period_sets will default to the climatology_range if the input files are out of range of the default climatology_range
-    Oct 14, 2026 - KJWH: extract_period_code now returns a climatology range if applicable
-                         Added get_default_climatology_range() to return the default climatology range (1991-2020) and updated get_period_sets to use this default if not provided 
-                         Using the new start years added to the dataset_defaults() to clamp the start year of the climatology_range if the input files are out of range of the default climatology_range
-    Oct 22, 2026 - KJWH: Added D7 and DD7 for a running 7-day period
 
+Modification History:
+    Sep 25, 2025 - KJWH: Moved period specific functions from statanom_utilities to period_utilities.
+    Sep 26, 2025 - KJWH: Created get_period_dates.
+    Sep 29, 2025 - KJWH: Finalized get_period_dates function.
+                         Created get_period_sets function and period_regex_debug.
+    Feb 24, 2026 - KJWH: Fixed D3 and D8 parsing logic and regex error.
+                         Added SEA and SEASON seasonal parsing logic and fixed regex error.
+    Mar 11, 2026 - KJWH: Finalized get_period_sets().
+    Mar 12, 2026 - KJWH: Removed period_regex_debug() and is_leap_year() because no longer used.
+                         Updated documentation.
+    Apr 15, 2026 - KJWH: Added folder_name field to period_info() metadata and updated documentation.
+    Oct 08, 2026 - KJWH: Added climatology_period_code field (for anomaly calculations) to period_info() metadata and updated documentation.
+    Oct 09, 2026 - KJWH: get_period_sets will default to the climatology_range if the input files are out of range of the default climatology_range.
+    Oct 14, 2026 - KJWH: extract_period_code now returns a climatology range if applicable.
+                         Added get_default_climatology_range() to return the default climatology range (1991-2020) and updated get_period_sets to use this default if not provided.
+                         Using the new start years added to dataset_defaults() to clamp the start year of the climatology_range if the input files are out of range of the default climatology_range.
+    Oct 22, 2026 - KJWH: Added D7 and DD7 for a running 7-day period.
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History, Main/Helper Functions) and all 12
+                         function docstrings (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC style.
 """
 
 def get_default_climatology_range(dataset=None):
     """
-    Returns the default baseline year range used for climatologies and anomalies.
-    If a dataset is provided, clamps the start year to the dataset's first available year.
+    Purpose:
+        Returns the default baseline year range `(1991, 2020)` used for climatologies
+        and anomalies, clamping the start year to the dataset's first available year
+        when `dataset` is provided.
+
+    Input Parameters:
+        dataset (str, optional): Dataset name (e.g., 'OCCCI', 'ACSPO') used to look up
+            the dataset start year in `dataset_defaults()`. Default is None.
+
+    Returns:
+        tuple of int: Two-element `(start_year, end_year)` climatology baseline tuple.
+
+    Examples:
+        # Get the clamped climatology baseline for OC-CCI (starts 1997)
+        y1, y2 = get_default_climatology_range(dataset="OCCCI")  # -> (1997, 2020)
     """
     from utilities import dataset_defaults
     base_start, base_end = (1991, 2020)
@@ -91,8 +101,16 @@ def get_default_climatology_range(dataset=None):
 
 def get_token_lengths():
     """
-    Return canonical token length mapping for period parsing.
-    Used by build_regex(), check_period(), etc.
+    Purpose:
+        Returns the canonical character-length mapping for date/period format tokens
+        used by `get_period_info()` regex builders and `check_period()`.
+
+    Input Parameters:
+        None
+
+    Returns:
+        dict: Dictionary mapping format token strings (e.g., 'YYYY', 'YYYYMMDD', 'WW')
+            to their expected digit lengths.
     """
     return {
         "YYYY": 4,
@@ -108,20 +126,19 @@ def get_token_lengths():
 
 def period_info(help=False):
     """
-    Returns a dictionary mapping period codes to metadata for statistical processing.
-    Each entry contains:
-        0) Input time to xarray.groupby for stat calculations
-        1) Input period code (to stats) to create the period
-        2) Is it a range period?
-        3) Is it a running mean period?
-        4) Is it a climatological period?
-        5) ISO 8601 duration
-        6) GroupBy hint (xarray expression or None)
-        7) File period format (period code plus the date format)
-        8) Date format (e.g. a single start date or start and end dates)
-        9) Number of date segments
-        10) Period description
-        11) Directory name
+    Purpose:
+        Returns the master registry mapping period codes (e.g., 'D', 'D7', 'W', 'M',
+        'JFM', 'A', 'MONTH') to their 13-element metadata tuples for statistical and
+        climatology processing.
+
+    Input Parameters:
+        help (bool, optional): If True, returns a human-readable field-index dictionary
+            describing each position (0-12) in the tuple instead of the period registry.
+            Default is False.
+
+    Returns:
+        dict: Mapping of period codes to 13-element metadata tuples (or field descriptions
+            when `help=True`).
     """
     fields = {
         "0) groupby": "xarray groupby key used for statistical aggregation",
@@ -193,18 +210,21 @@ def period_info(help=False):
 
 def get_period_info(period_code=None):
     """
-    Returns a dictionary of named fields for a given period code and a compiled regex pattern for a given period code.
+    Purpose:
+        Returns a dictionary of named metadata fields and a compiled validation regex
+        for a specific period code, or for all registered period codes if none is given.
 
-    Parameters:
-        period_code (str, optional): The key from the period_info() map (e.g. 'W', 'M3', 'SEASON')
+    Input Parameters:
+        period_code (str, optional): Period code key from `period_info()` (e.g., 'W', 'M', 'M3', 'SEASON').
+            If None, returns the full dictionary for all period codes. Default is None.
 
     Returns:
-        dict: 
-        - If the period code is provided, returns a dictionary with named metadata fields and a compiled regex pattern.
-        - If None, returns a metadata dictionary for all period codes
-    
-    Errors:
-        Raises KeyError if not found.
+        dict: Named metadata dictionary (including 'regex' and 'file_format_parts') for
+            `period_code`, or `{code: info_dict}` for all period codes when `period_code` is None.
+
+    Examples:
+        # Retrieve named metadata and regex for monthly files
+        m_info = get_period_info("M")
     """
     
     def build_regex(code, file_format, date_format, n_segments):
@@ -290,26 +310,18 @@ def get_period_info(period_code=None):
 
 def check_period(period_base, diagnostics=False, placeholder="NA"):
     """
-    Validate a single period string and return a structured result.
+    Purpose:
+        Validates a single period token string against registered period regexes and
+        segment-length rules, returning structured match details or a failure payload.
 
-    Parameters
-    - period_base (str): e.g. "D_20200101" or "DOY_234_2015_2025"
-    - diagnostics (bool): if True, include an 'error' message on failure
-    - placeholder (str): value used for placeholder results on failure
+    Input Parameters:
+        period_base (str): Period token or filename stem to validate (e.g., 'D_20200101', 'DOY_234_2015_2025').
+        diagnostics (bool, optional): If True, includes an 'error' message string on failure. Default is False.
+        placeholder (str, optional): Placeholder string retained for API compatibility. Default is 'NA'.
 
-    Returns (dict):
-    - On success: {
-          "ok": True,
-          "matched_code": str,
-          "info": dict,                # entry from get_period_info()
-          "parts": list[str],          # file_format parts in order
-          "segments": list[str],       # captured segment strings (seg0, seg1, ...)
-          "match_obj": re.Match
-      }
-    - On failure: {
-          "ok": False,
-          "error": str,                # human message (only if diagnostics True)
-      }
+    Returns:
+        dict: On success, `{'ok': True, 'matched_code', 'info', 'parts', 'segments', 'match_obj'}`.
+            On failure, `{'ok': False}` (plus `'error'` when `diagnostics=True`).
     """
     # helper to return failure
     def _fail(msg):
@@ -403,15 +415,21 @@ def check_period(period_base, diagnostics=False, placeholder="NA"):
 
 def extract_period_code(filenames):
     """
-    Extract the period code, the full period, date segments and the year(s) from a filename.
-    Assumes the period code is the first token in the filename. 
-    
-    Parameters:
-        filenames (str or list of str): The filename(s) to extract the period code from.
+    Purpose:
+        Extracts the period code, full period token, date segments, year(s), and
+        optional climatology range from one or more filenames assuming the period
+        token precedes the first hyphen.
+
+    Input Parameters:
+        filenames (str, Path, or list): Single filename/path or list/tuple of filenames to parse.
 
     Returns:
-        dict: If a single string is passed, returns a single dictionary.
-        list of dicts: If a list is passed, returns a list of dictionaries.
+        dict or list of dict: Single dictionary with keys 'code', 'full_period', 'segments',
+            'years', and 'climatology_range' for a single input, or a list of dicts for a list input.
+
+    Examples:
+        # Extract period metadata from a monthly STATS filename
+        info = extract_period_code("M_202405-NWA-OCCCI-CHL-STATS.nc")
     """
     
     # --- 1. Handle Lists Elegantly ---
@@ -467,32 +485,26 @@ def extract_period_code(filenames):
 
 def get_period_dates(files,format="%Y%m%d",placeholder="NA", diagnostics=False):
     """
-    Extracts the period encoded in a filename (e.g. 'M_202204' or 'DD3_20220401_20220403') and returns the start and end dates of that period.
+    Purpose:
+        Extracts the period encoded in one or more filenames (e.g., 'M_202204',
+        'DD3_20220401_20220403', 'W_202401') and computes the inclusive
+        `(start_date, end_date)` strings using calendar and ISO-week logic.
 
-    The function uses the period_info() table and regex patterns, then:
-      - For range codes (e.g. DD, DD3, MM3): reads both start/end dates directly
-      - For single‐period codes (D, M, A, etc.): computes end date via calendar or ISO-week logic
-      - Weekly codes (W, WW, WEEK) use ISO calendar weeks
+    Input Parameters:
+        files (str or list of str): Single filename/path or list of filenames containing period tokens.
+        format (str, optional): Date format string. Default is '%Y%m%d'.
+        placeholder (str, optional): Fallback value returned in `(placeholder, placeholder)`
+            when parsing fails. Default is 'NA'.
+        diagnostics (bool, optional): If True, also returns a list of parsing error messages. Default is False.
 
-    Parameters
-      - filename (str): Name or path of the file containing a period segment (e.g. 'M_202204.nc' or 'WW_202201_202203.nc'.
-      - format (str): Python date‐format to return (default "%Y%m%d") (optional)
-      - placeholder: Value to return when no valid period is found (default "NA") (optional)
-      - diagnostics (bool): If True, print debug info about regex matching and parsing (default False) (optional)
+    Returns:
+        tuple or list of tuple: `(start_str, end_str)` for a single string input, or a list
+            of `(start_str, end_str)` tuples for a list input. When `diagnostics=True`,
+            returns `(results, errors)`.
 
-    Helper functions
-      - seg_value_for (in get_period_dates): Map token -> segment value (1-based occurrence).
-      - parse_yyyymmdd (in get_period_dates): Parses a date segment (YYYYMMDD) into a date object.
-      - parse_yyyymm (in get_period_dates): Parses a date segment (YYYYMM) into start and end date objects.
-      - token_indices (in get_period_dates): Convenience function to get token index list for a token.
-      - fail (in get_period_dates): Helper to record failure and optionally diagnostics.
-    
-    Returns
-        (start_str, end_str) - (tuple of str): Start and end dates of the period, formatted per default_format.
-
-    Raises
-        ValueError
-            If no known period pattern is found in `filename`.
+    Examples:
+        # Extract start and end dates for a monthly file
+        start_str, end_str = get_period_dates("M_202204-NWA-OCCCI-CHL-STATS.nc")
     """
     
     # Helper function: map token -> segment value (1-based occurrence)
@@ -1065,7 +1077,15 @@ def get_period_dates(files,format="%Y%m%d",placeholder="NA", diagnostics=False):
 
 def get_clim_period(period_code):
     """
-    Returns the corresponding climatology period code for a given statistical period code.
+    Purpose:
+        Returns the corresponding climatology baseline period code (e.g., 'M' -> 'MONTH',
+        'W' -> 'WEEK', 'D7' -> 'DOY') for a given statistical period code.
+
+    Input Parameters:
+        period_code (str): Statistical period code (e.g., 'D', 'D7', 'W', 'M', 'A').
+
+    Returns:
+        str or None: Matching climatology period code from `period_info()`, or None if none is mapped.
     """
     try:
         info = get_period_info(period_code)
@@ -1075,7 +1095,15 @@ def get_clim_period(period_code):
 
 def date_to_daily_period(date_str):
     """
-    Convert a YYYYMMDD (or datetime/date) into a daily period token D_YYYYMMDD.
+    Purpose:
+        Converts a 'YYYYMMDD' string or `date`/`datetime` object into a canonical
+        daily period token (`D_YYYYMMDD`).
+
+    Input Parameters:
+        date_str (str, datetime.date, or datetime.datetime): Date to convert.
+
+    Returns:
+        str: Daily period token formatted as `'D_YYYYMMDD'`.
     """
     if isinstance(date_str, (datetime, date)):
         date_str = date_str.strftime("%Y%m%d")
@@ -1087,64 +1115,27 @@ def date_to_daily_period(date_str):
 
 def generate_periods(period_code, start_dt, end_dt, climatology_range=None,range_by_year=True):
     """
-    Generate all period tokens for a given period code and date range.
+    Purpose:
+        Generates all formatted output period tokens (e.g., 'M_202401', 'W_202401',
+        'D7_20240101_20240107', 'MONTH_01_1997_2020') for a given period code and
+        inclusive date range.
 
-    This function dispatches to the correct span generator based on the
-    period's span_type (daily, weekly, monthly, seasonal, running window,
-    climatology, or range). It returns a list of formatted period tokens
-    consistent with the period_map specification.
-
-    Parameters:
-    period_code : str
-        The period code to generate. Supported categories include:
-        • Daily blocks:
-            D, DD, DOY, DOYS
-        • Weekly blocks:
-            W, WEEK, WW, WEEKS
-        • Monthly blocks:
-            M, MONTH, MM, MONTHS
-        • Seasonal blocks:
-            JFM, AMJ, JAS, OND, SEA, SEASON
-        • Annual blocks:
-            A, Y, ANNUAL, YEAR
-        • Running windows:
-            D3, D7, D8, M3
-        • Range periods:
-            DD, DD3, DD7, DD8, WW, MM, MM3
-
-    start_dt, end_dt : str (YYYYMMDD)
-        The inclusive date range over which periods should be generated.
-
-    climatology_range : tuple(int, int), optional
-        The (start_year, end_year) range used for climatology period codes.
-        If None, climatology periods are not generated.
-
-    range_by_year : bool, default False
-        If True, range-type periods (DD, DD3, DD7, DD8, WW, MM, MM3) are split
-        into one token per calendar year. If False, a single full-range
-        token is produced.
+    Input Parameters:
+        period_code (str): Target period code (e.g., 'D', 'D3', 'D7', 'D8', 'W', 'M',
+            'M3', 'JFM', 'SEA', 'A', 'Y', 'DOY', 'WEEK', 'MONTH', 'ANNUAL', or range codes).
+        start_dt (str or datetime): Inclusive start date ('YYYYMMDD' or datetime).
+        end_dt (str or datetime): Inclusive end date ('YYYYMMDD' or datetime).
+        climatology_range (tuple of int, optional): `(start_year, end_year)` baseline
+            used for climatology period codes. Default is None.
+        range_by_year (bool, optional): If True, splits range-type periods (DD, DD3, DD7,
+            DD8, WW, MM, MM3) into one token per calendar year. Default is True.
 
     Returns:
-    list of str
-        A list of formatted period tokens. The exact token format is
-        determined by the period's file_format template in period_map.
+        list of str: Formatted period tokens matching `period_info()[period_code]['file_format']`.
 
-    Helper Functions:
-        split_range_by_year → Split a continuous date range into one (start, end) pair per calendar year.
-            
-    Notes:
-    • Running windows (D3, D7, D8, M3) extend beyond the input end date by
-      the window length (2 days, 7 days, or 2 months respectively).
-
-    • Climatology periods ignore the input date range and instead iterate
-      over the full climatology_range.
-
-    • Seasonal container code SEA produces one token per year (SEA_YYYY),
-      while individual seasons (JFM, AMJ, JAS, OND) produce one token per
-      season per year.
-
-    • ISO week logic is fully ISO‑8601 compliant. Weekly range periods
-      (WW) use ISO week 1 and the last ISO week of each year.
+    Examples:
+        # Generate all monthly period tokens for 2024
+        tokens = generate_periods("M", "20240101", "20241231")
     """
 
     def split_range_by_year(start_dt, end_dt):
@@ -1421,39 +1412,22 @@ def generate_periods(period_code, start_dt, end_dt, climatology_range=None,range
 
 def map_inputs_to_period(period_code, output_period, spans, vspans, range_by_year):
     """
-    Map validated input periods to a single output period token.
+    Purpose:
+        Determines which validated input period tokens contribute to a single
+        canonical output period using vectorized NumPy masks.
 
-    This function determines which input files/periods (represented as validated
-    spans) contribute to a given output period. The mapping logic depends
-    on the period_code, not the span_type, because different period codes
-    with the same span_type (e.g., M, MM, M3) have different semantics.
+    Input Parameters:
+        period_code (str): Output period code being generated (e.g., 'M', 'M3', 'D', 'D7', 'W', 'A', 'MONTH').
+        output_period (tuple, int, or date): Canonical representation of the target output period
+            (e.g., `(year, month)`, `(year, week)`, `(start_dt, end_dt)`, or `(year, season_code)`).
+        spans (list of dict): Validated input span dicts with keys 'code', 'start', 'end', 'token'.
+        vspans (dict): Pre-vectorized NumPy arrays ('starts', 'ends', 'tokens', 'years',
+            'months', 'iso_years', 'iso_weeks', 'doys') built from `spans`.
+        range_by_year (bool): Whether year clamping is enforced on running range periods
+            ('DD3', 'DD7', 'DD8', 'MM3').
 
-    Parameters
-    ----------
-    period_code : str
-        The output period code being generated (e.g., M, M3, D, D3, JFM, SEA).
-
-    output_period : tuple or datetime
-        The canonical representation of the output period, as produced by
-        generate_periods(). For example:
-            • (year, month) for monthly periods
-            • (year, week) for weekly periods
-            • (start_dt, end_dt) for range periods
-            • (year, season_code) for seasonal periods
-
-    spans : list of dict
-        Validated input spans, each containing:
-            {
-                "code": input_period_code,
-                "start": datetime,
-                "end": datetime,
-                "token": original_token_string
-            }
-
-    Returns
-    -------
-    list of str
-        A list of input tokens that contribute to the output period.
+    Returns:
+        list of str: Input period tokens that fall within `output_period`.
     """        
 
     def season_bounds(year, season_code):
@@ -1708,29 +1682,31 @@ def get_period_sets(
         diagnostics=False
 ):
     """
-    Generate output period tokens (e.g. M_YYYYMM, W_YYYYWW) and input mappings for a given date range, list of dates, or list of periods.
+    Purpose:
+        Generates output period tokens (e.g., 'M_YYYYMM', 'W_YYYYWW', 'MONTH_MM_YYYY_YYYY')
+        and maps each output period to its contributing input period tokens and file paths.
 
-    Parameters
-        - period_code (str): Period code to generate (e.g. 'M', 'W', 'A', 'Y').
-        - files (list[str], optional): list of filenames that start with period tokens (e.g., 'M_202201-chl.nc').
-        - start (str or datetime, optional): Start date in YYYYMMDD format or datetime object.
-        - end (str or datetime, optional): End date in YYYYMMDD format or datetime object.
-        - dates (list[str|datetime], optional): list of dates to infer range from.
-        - period_tokens (list[str], optional): list of existing period tokens (e.g., ['M_200001', ...]).
-        - date_format (str): format used for input date strings and for token construction.
-        - range_by_year (bool): to create range periods (DD, DD3, DD7, DD8, WW, MM, MM3) in yearly chunks.
-        - climatology_range (tuple): default climatology years (start_year, end_year).
-        - diagnostics (bool): if True, return (outputs, diagnostics_list).
+    Input Parameters:
+        period_code (str): Target output period code (e.g., 'W', 'M', 'A', 'MONTH').
+        files (list of str, optional): Input file paths (source or period-coded). Default is None.
+        start (str or datetime, optional): Start date in `date_format` or datetime. Default is None.
+        end (str or datetime, optional): End date in `date_format` or datetime. Default is None.
+        dates (list, optional): List of date strings or datetimes to infer the date span from. Default is None.
+        date_format (str, optional): Format string for parsing input dates. Default is '%Y%m%d'.
+        range_by_year (bool, optional): If True, chunks range periods (DD, DD3, DD7, DD8, WW, MM, MM3) by calendar year. Default is False.
+        climatology_range (tuple of int, optional): Baseline `(start_year, end_year)` for climatology periods. Default is None.
+        dataset (str, optional): Dataset name used for clamping climatology start years. Default is None.
+        daterange (tuple or list of str, optional): Optional `(start, end)` bounds to clamp non-climatology output periods. Default is None.
+        diagnostics (bool, optional): Reserved flag for diagnostic output. Default is False.
 
-    Returns
-        - a period map that show the list of input periods/dates/files for each output period
-    
-    Helper functions
-        - to_dt(x): Convert input string or datetime to datetime object.
-        - canonical_output_period(period_code, token): Convert a formatted output token into the needed canonical structure
-        
-    Raises:
-      - ValueError for invalid inputs or unsupported requests.
+    Returns:
+        dict: Dictionary containing 'target_code', 'expected_input_code', 'start_dt',
+            'end_dt', 'period_map' (`{out_token: {'input_periods': [...], 'input_files': [...]}}`),
+            and 'diagnostics'.
+
+    Examples:
+        # Map daily NetCDF files into monthly aggregation groups
+        psets = get_period_sets("M", files=daily_files, dataset="OCCCI")
     """
     # 0. Helper functions 
     def to_dt(x):

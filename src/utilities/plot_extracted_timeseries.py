@@ -11,6 +11,43 @@ from utilities import (
     get_default_ylim, get_product_plot_info,plot_climatology_shading,compute_monthly_trends
 )
 
+"""
+Purpose:
+    PLOT_EXTRACTED_TIMESERIES provides modular, product-agnostic plotting functions
+    and a registry-driven batch pipeline for visualizing extracted satellite time-series
+    NCCSV data across Northeast U.S. subareas (EPUs).
+
+Main Functions:
+    - run_plotting_pipeline: Top-level orchestrator that dispatches one or more registered batch plot handlers.
+    - plot_chl_by_year: Plots single-year chlorophyll-a against its climatology, variability shading, and optional bloom windows.
+    - plot_all_years: Overlays all available years for any product/period on a 1-365 day-of-year axis with highlighted years and climatology.
+    - plot_monthly_trends: Creates a 12-panel (JAN-DEC) interannual monthly time-series plot with significant OLS or Theil-Sen trend lines.
+    - plot_psc_fractions: Plots Phytoplankton Size Class (Micro, Nano, Pico) fractions for a target year over stacked climatology (individual or composite).
+
+Helper Functions:
+    - _resolve_psc_fraction_cols: Auto-detects FMICRO, FNANO, and FPICO stat columns in an extracted PSC DataFrame.
+    - _draw_psc_panel: Draws a single Phytoplankton Size Class fraction panel onto a Matplotlib Axes.
+    - _run_chl_by_year: Batch handler for the 'chl_by_year' plot type.
+    - _run_all_years: Batch handler for the 'all_years' plot type (supports multi-variable products via resolve_plot_vars).
+    - _run_monthly_trends: Batch handler for the 'monthly_trends' plot type with optional CSV trend summary export.
+    - _run_psc_fractions: Batch handler for the 'psc_fractions' plot type supporting individual, composite, or both outputs.
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    Northeast Fisheries Science Center, Narragansett Laboratory.
+    This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
+    This routine is provided AS IS without any express or implied warranties whatsoever.
+
+Author:
+    This program was written on December 10, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
+
+Modification History:
+    Dec 10, 2026 - KJWH: Initial creation with chl_by_year, all_years, monthly_trends, and PLOT_REGISTRY pipeline.
+    Dec 14, 2026 - KJWH: Added psc_fractions (individual & composite) and multi-variable support via resolve_plot_vars().
+                         Standardized module header and all function docstrings (Purpose, Input Parameters, Returns, Examples)
+                         to match NOAA/NEFSC documentation style.
+"""
+
 PSC_COLORS = {
     "micro_fill": "#a8dfc4",   # soft green (climatology)
     "nano_fill":  "#fcd5be",   # soft peach (climatology)
@@ -21,7 +58,21 @@ PSC_COLORS = {
 
 
 def _resolve_psc_fraction_cols(df, stat="Median", micro_col=None, nano_col=None, pico_col=None):
-    """Auto-detects FMICRO, FNANO, and FPICO stat columns in an extracted PSC DataFrame."""
+    """
+    Purpose:
+        Auto-detects (or returns explicitly specified) FMICRO, FNANO, and FPICO
+        statistical column names in an extracted PSC DataFrame.
+
+    Input Parameters:
+        df (pd.DataFrame): Extracted PSC time-series DataFrame.
+        stat (str, optional): Statistical suffix to match (e.g., 'Median', 'Mean'). Default is 'Median'.
+        micro_col (str, optional): Explicit microplankton fraction column name. Default is None.
+        nano_col (str, optional): Explicit nanoplankton fraction column name. Default is None.
+        pico_col (str, optional): Explicit picoplankton fraction column name. Default is None.
+
+    Returns:
+        tuple of str: `(micro_col, nano_col, pico_col)` resolved column names.
+    """
     cols = list(df.columns)
     stat_l = stat.lower()
 
@@ -54,7 +105,29 @@ def _draw_psc_panel(
     show_xlabel=True,
     label_inside=True,
 ):
-    """Draws a single Phytoplankton Size Class fraction panel onto `ax`."""
+    """
+    Purpose:
+        Draws a single Phytoplankton Size Class (Micro, Nano, Pico) stacked climatology
+        background and target-year cumulative fraction lines onto `ax`.
+
+    Input Parameters:
+        ax (matplotlib.axes.Axes): Target Axes object to draw on.
+        sa_df (pd.DataFrame): Multi-year extracted PSC DataFrame filtered to a single subarea.
+        subarea (str): Subarea label (e.g., 'MAB', 'GB', 'GOM').
+        year (int): Target year to overlay as solid lines.
+        period (str, optional): Period code (e.g., 'W', 'M'). Default is 'W'.
+        micro_col (str, optional): Column name for microplankton fraction. Default is None.
+        nano_col (str, optional): Column name for nanoplankton fraction. Default is None.
+        pico_col (str, optional): Column name for picoplankton fraction. Default is None.
+        clim_range (tuple of int, optional): Inclusive `(start_year, end_year)` baseline range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        as_percent (bool, optional): If True, scales y-axis to 0-100%; otherwise 0.0-1.0. Default is False.
+        show_xlabel (bool, optional): If True, displays x-axis month tick labels. Default is True.
+        label_inside (bool, optional): If True, places the subarea name inside the upper-left corner. Default is True.
+
+    Returns:
+        tuple of int: Actual `(min_year, max_year)` used to compute the climatology.
+    """
     scale = 100.0 if as_percent else 1.0
 
     # 1. Climatology for each size class
@@ -132,9 +205,35 @@ def plot_psc_fractions(
     show=True,
 ):
     """
-    Plots Phytoplankton Size Class fractions (Micro, Nano, Pico) for a target year
-    overlaid on the stacked climatology. Supports either a single subarea or a
-    vertical composite of multiple subareas.
+    Purpose:
+        Plots Phytoplankton Size Class fractions (Micro, Nano, Pico) for a target year
+        overlaid on the stacked climatology, supporting either a single subarea or a
+        vertical multi-subarea composite figure.
+
+    Input Parameters:
+        data_df (pd.DataFrame): Extracted PSC time-series DataFrame.
+        year (int): Target year to overlay as solid lines.
+        subareas (str or list of str): Single subarea name or ordered list of subareas to stack.
+        period (str, optional): Period code (e.g., 'W', 'M'). Default is 'W'.
+        stat (str, optional): Statistical suffix for auto-detecting fraction columns. Default is 'Median'.
+        micro_col (str, optional): Explicit microplankton fraction column override. Default is None.
+        nano_col (str, optional): Explicit nanoplankton fraction column override. Default is None.
+        pico_col (str, optional): Explicit picoplankton fraction column override. Default is None.
+        clim_range (tuple of int, optional): Inclusive `(start_year, end_year)` baseline range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        as_percent (bool, optional): If True, displays 0-100% on y-axis; otherwise 0.0-1.0. Default is False.
+        composite (bool, optional): Indicates composite mode (panel count is driven by `subareas`). Default is False.
+        title (str, optional): Custom figure suptitle. Default is None.
+        save_path (str, optional): File path to save the output PNG. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        show (bool, optional): If True, displays the figure interactively; otherwise closes it. Default is True.
+
+    Returns:
+        matplotlib.figure.Figure or None: Generated Figure object, or None if no data were plotted.
+
+    Examples:
+        # Plot a 3-panel composite of MAB, GB, and GOM weekly PSC fractions for 2024
+        fig = plot_psc_fractions(data_df, year=2024, subareas=["MAB", "GB", "GOM"], period="W", composite=True)
     """
     period = period.upper().strip()
     subarea_list = [subareas] if isinstance(subareas, str) else list(subareas)
@@ -205,10 +304,34 @@ def _run_psc_fractions(dataset, shapefile, output_dir, period="W",
                        micro_col=None, nano_col=None, pico_col=None,
                        dpi=300, overwrite=False, show=False, verbose=False, **kwargs):
     """
-    Batch handler for the 'psc_fractions' plot type.
-    `composite=False` saves one PNG per subarea per year;
-    `composite=True` saves one stacked multi-subarea PNG per year;
-    `composite="both"` saves both.
+    Purpose:
+        Batch handler for the 'psc_fractions' plot type. Supports saving individual
+        subarea PNGs (`composite=False`), a stacked multi-subarea composite PNG per year
+        (`composite=True`), or both (`composite="both"`).
+
+    Input Parameters:
+        dataset (str): Dataset name (e.g., 'OCCCI').
+        shapefile (str): Shapefile/region tag used in extracted CSV filenames.
+        output_dir (str or None): Base directory for saved PNGs (auto-resolved if None).
+        period (str, optional): Period code (e.g., 'W', 'M'). Default is 'W'.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        stat (str, optional): Statistical suffix for fraction columns. Default is 'Median'.
+        subareas (str or list of str, optional): Subarea filter. Default is None.
+        years (int or list of int, optional): Year filter. Default is None.
+        as_percent (bool, optional): If True, scales y-axis to 0-100%. Default is False.
+        composite (bool or str, optional): False (individual), True (composite), or 'both'. Default is False.
+        micro_col (str, optional): Explicit microplankton column override. Default is None.
+        nano_col (str, optional): Explicit nanoplankton column override. Default is None.
+        pico_col (str, optional): Explicit picoplankton column override. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        overwrite (bool, optional): If True, overwrites existing PNGs. Default is False.
+        show (bool, optional): If True, displays figures interactively. Default is False.
+        verbose (bool, optional): If True, prints verbose loading/skip status. Default is False.
+        **kwargs: Additional keyword arguments accepted for registry compatibility.
+
+    Returns:
+        dict: Summary dictionary with keys 'created', 'skipped', and 'output_dir'.
     """
     period = period.upper().strip()
     resolved_clim_range = clim_range or get_default_climatology_range(dataset=dataset)
@@ -285,13 +408,34 @@ def plot_monthly_trends(
     show=True,
 ):
     """
-    Creates a 12-panel (JAN–DEC) interannual time-series plot for a single subarea,
-    showing each month's time series, climatology reference line, and statistically
-    significant linear trend lines (p < alpha).
+    Purpose:
+        Creates a 12-panel (JAN-DEC) interannual time-series plot for a single subarea,
+        displaying each month's observations, climatology reference line, and statistically
+        significant linear trend lines (p < `alpha`).
 
-    Returns
-    -------
-    tuple: (fig, trends_df)
+    Input Parameters:
+        data_df (pd.DataFrame): Extracted monthly (or sub-monthly) time-series DataFrame.
+        subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
+        prod (str, optional): Logical product code (e.g., 'CHL', 'SST', 'PP'). Default is 'CHL'.
+        var_name (str, optional): Target data column name. Defaults to `f"{prod}_Median"`. Default is None.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` for the horizontal
+            climatology reference line. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        trend_method (str, optional): Trend regression method ('ols' or 'theil_sen'). Default is 'ols'.
+        alpha (float, optional): Significance threshold for plotting bold trend lines. Default is 0.05.
+        ylim (tuple, str, or None, optional): Explicit `(ymin, ymax)`, 'auto', or None for defaults. Default is None.
+        title (str, optional): Custom figure suptitle. Default is None.
+        save_path (str, optional): File path to save the output PNG. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        show (bool, optional): If True, displays the figure interactively; otherwise closes it. Default is True.
+
+    Returns:
+        tuple: `(fig, trends_df)` where `fig` is the Matplotlib Figure (or None if no data)
+            and `trends_df` is the 12-row monthly trend statistics DataFrame.
+
+    Examples:
+        # Plot monthly OLS chlorophyll trends for Georges Bank
+        fig, trends_df = plot_monthly_trends(data_df, subarea="GB", prod="CHL", trend_method="ols")
     """
     prod = prod.upper().strip()
     var_name = var_name or f"{prod}_Median"
@@ -435,8 +579,33 @@ def _run_monthly_trends(dataset, shapefile, output_dir, prod="CHL",
                         save_summary_csv=True,
                         dpi=300, overwrite=False, show=False, verbose=False, **kwargs):
     """
-    Batch handler for the 'monthly_trends' plot type (one 12-panel PNG per subarea,
-    plus an optional CSV table of all monthly trend statistics).
+    Purpose:
+        Batch handler for the 'monthly_trends' plot type. Generates one 12-panel PNG
+        per resolved variable and subarea, plus an optional CSV summary of all monthly
+        trend statistics.
+
+    Input Parameters:
+        dataset (str): Dataset name (e.g., 'OCCCI', 'ACSPO').
+        shapefile (str): Shapefile/region tag used in extracted CSV filenames.
+        output_dir (str or None): Base directory for saved PNGs (auto-resolved if None).
+        prod (str, optional): Logical product code (e.g., 'CHL', 'SST', 'PP'). Default is 'CHL'.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        trend_method (str, optional): Trend method ('ols' or 'theil_sen'). Default is 'ols'.
+        alpha (float, optional): Significance threshold for plotting trend lines. Default is 0.05.
+        subareas (str or list of str, optional): Subarea filter. Default is None.
+        years (int or list of int, optional): Optional year subset filter. Default is None.
+        var_name (str or list of str, optional): Explicit variable(s) to plot; auto-discovers all if None. Default is None.
+        ylim (tuple, str, or None, optional): Y-axis limit override. Default is None.
+        save_summary_csv (bool, optional): If True, exports combined trend statistics to CSV. Default is True.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        overwrite (bool, optional): If True, overwrites existing PNGs. Default is False.
+        show (bool, optional): If True, displays figures interactively. Default is False.
+        verbose (bool, optional): If True, prints verbose loading/skip status. Default is False.
+        **kwargs: Additional keyword arguments accepted for registry compatibility.
+
+    Returns:
+        dict: Summary dictionary with keys 'created', 'skipped', and 'output_dir'.
     """
     prod = prod.upper().strip()
     resolved_clim_range = clim_range or get_default_climatology_range(dataset=dataset)
@@ -524,9 +693,35 @@ def plot_chl_by_year(
     show=True,
 ):
     """
-    Plots chlorophyll-a for a single subarea, year, and period ('D', 'D3', 'D7', 'W', 'M')
-    against its climatology, ANNUAL climatology, climatology shading (SD or min/max),
-    and optional seasonal bloom periods.
+    Purpose:
+        Plots chlorophyll-a for a single subarea, year, and period ('D', 'D3', 'D7', 'W', 'M')
+        against its temporal climatology, annual baseline, configurable variability shading,
+        and optional seasonal phytoplankton bloom windows.
+
+    Input Parameters:
+        data_df (pd.DataFrame): Multi-year extracted CHL time-series DataFrame.
+        subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
+        year (int): Target calendar year to plot.
+        period (str, optional): Period code ('D', 'D3', 'D7', 'W', 'M'). Default is 'D7'.
+        var_name (str, optional): Target CHL column name. Default is 'CHL_Median'.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        shading (str or None, optional): Climatology shading mode ('p10_p90', 'p25_p75', 'stdev',
+            'geom_stdev', 'minmax', or None). Default is 'p10_p90'.
+        events_df (pd.DataFrame, optional): Phytoplankton bloom events DataFrame for optional shading. Default is None.
+        show_blooms (bool, optional): If True and `events_df` is provided, shades detected bloom windows. Default is False.
+        ylim (tuple, str, or None, optional): Explicit `(ymin, ymax)`, 'auto', or None for defaults. Default is None.
+        title (str, optional): Custom figure title. Default is None.
+        save_path (str, optional): File path to save the output PNG. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        show (bool, optional): If True, displays the figure interactively; otherwise closes it. Default is True.
+
+    Returns:
+        matplotlib.figure.Figure or None: Generated Figure object, or None if no data exist for `year`.
+
+    Examples:
+        # Plot 2024 7-day running chlorophyll for GB with bloom windows
+        fig = plot_chl_by_year(data_df, subarea="GB", year=2024, period="D7", events_df=events_df, show_blooms=True)
     """
     period = period.upper().strip()
 
@@ -627,6 +822,33 @@ def _run_chl_by_year(dataset, shapefile, output_dir, period="D7",
                      subareas=None, years=None, var_name="CHL_Median",
                      shading="p10_p90", show_blooms=False, ylim=None,
                      dpi=300, overwrite=False, show=False, verbose=False, **kwargs):
+    """
+    Purpose:
+        Batch handler for the 'chl_by_year' plot type. Loads extracted CHL STATS data
+        (and optional PHYTOBLOOMS EVENTS data) and saves one PNG per subarea and year.
+
+    Input Parameters:
+        dataset (str): Dataset name (e.g., 'OCCCI').
+        shapefile (str): Shapefile/region tag used in extracted CSV filenames.
+        output_dir (str or None): Base directory for saved PNGs (auto-resolved if None).
+        period (str, optional): Period code (e.g., 'D7', 'W', 'M'). Default is 'D7'.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        subareas (str or list of str, optional): Subarea filter. Default is None.
+        years (int or list of int, optional): Year filter. Default is None.
+        var_name (str, optional): Target CHL column name. Default is 'CHL_Median'.
+        shading (str or None, optional): Climatology shading mode. Default is 'p10_p90'.
+        show_blooms (bool, optional): If True, overlays seasonal bloom windows when available. Default is False.
+        ylim (tuple, str, or None, optional): Y-axis limit override. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        overwrite (bool, optional): If True, overwrites existing PNGs. Default is False.
+        show (bool, optional): If True, displays figures interactively. Default is False.
+        verbose (bool, optional): If True, prints verbose loading/skip status. Default is False.
+        **kwargs: Additional keyword arguments accepted for registry compatibility.
+
+    Returns:
+        dict: Summary dictionary with keys 'created', 'skipped', and 'output_dir'.
+    """
     period = period.upper().strip()
     resolved_clim_range = clim_range or get_default_climatology_range(dataset=dataset)
 
@@ -726,10 +948,41 @@ def plot_all_years(
     show=True,
 ):
     """
-    Plots all available years for a single subarea on a 1–365 day-of-year x-axis.
-    Earlier years are drawn in light grey or pastel colors, the climatology in bold black,
-    optional historical years in highlight colors, the previous year in bold blue, and
-    the current year in bold red.
+    Purpose:
+        Plots all available years for a single subarea and product on a 1-365 day-of-year
+        x-axis. Draws earlier years in light grey or pastel colors, the climatology in bold
+        black (with optional variability shading), optional historical highlight years,
+        the previous year in bold blue, and the current year in bold red.
+
+    Input Parameters:
+        data_df (pd.DataFrame): Multi-year extracted time-series DataFrame.
+        subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
+        prod (str, optional): Logical product code (e.g., 'CHL', 'SST', 'PP'). Default is 'CHL'.
+        period (str, optional): Period code (e.g., 'D', 'D7', 'W', 'M'). Default is 'W'.
+        var_name (str, optional): Target data column name. Defaults to `f"{prod}_Median"`. Default is None.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        shading (str or None, optional): Climatology shading mode. Default is 'p10_p90'.
+        current_year (int, optional): Year to highlight in bold red. Defaults to latest year in data. Default is None.
+        prev_year (int, optional): Year to highlight in bold blue. Defaults to `current_year - 1`. Default is None.
+        highlight_years (int, list of int, or dict, optional): Additional year(s) or `{year: color}`
+            mapping to highlight. Default is None.
+        highlight_colors (list of str, optional): Custom color palette for `highlight_years`. Default is None.
+        background_style (str, optional): Background line style, 'grey' or 'pastel'. Default is 'grey'.
+        prev_color (str, optional): Line color for `prev_year`. Default is '#1f77b4'.
+        current_color (str, optional): Line color for `current_year`. Default is '#d62728'.
+        ylim (tuple, str, or None, optional): Explicit `(ymin, ymax)`, 'auto', or None for defaults. Default is None.
+        title (str, optional): Custom figure title. Default is None.
+        save_path (str, optional): File path to save the output PNG. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        show (bool, optional): If True, displays the figure interactively; otherwise closes it. Default is True.
+
+    Returns:
+        matplotlib.figure.Figure or None: Generated Figure object, or None if no data exist.
+
+    Examples:
+        # Overlay all weekly SST years for GB highlighting 2012
+        fig = plot_all_years(data_df, subarea="GB", prod="SST", period="W", highlight_years=[2012])
     """
     prod = prod.upper().strip()
     period = period.upper().strip()
@@ -880,7 +1133,36 @@ def _run_all_years(dataset, shapefile, output_dir, prod="CHL", period="W",
                    background_style="grey", ylim=None,
                    dpi=300, overwrite=False, show=False, verbose=False, **kwargs):    
     """
-    Batch handler for the 'all_years' plot type (one PNG per subarea, any product/period).
+    Purpose:
+        Batch handler for the 'all_years' plot type. Generates one PNG per resolved
+        variable and subarea for any product and period.
+
+    Input Parameters:
+        dataset (str): Dataset name (e.g., 'OCCCI', 'ACSPO').
+        shapefile (str): Shapefile/region tag used in extracted CSV filenames.
+        output_dir (str or None): Base directory for saved PNGs (auto-resolved if None).
+        prod (str, optional): Logical product code (e.g., 'CHL', 'SST', 'PP'). Default is 'CHL'.
+        period (str, optional): Period code (e.g., 'D', 'D7', 'W', 'M'). Default is 'W'.
+        clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
+        clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
+        shading (str or None, optional): Climatology shading mode. Default is 'p10_p90'.
+        subareas (str or list of str, optional): Subarea filter. Default is None.
+        years (int or list of int, optional): Optional year subset filter. Default is None.
+        var_name (str or list of str, optional): Explicit variable(s) to plot; auto-discovers all if None. Default is None.
+        current_year (int, optional): Year highlighted in bold red. Default is None.
+        prev_year (int, optional): Year highlighted in bold blue. Default is None.
+        highlight_years (int, list of int, or dict, optional): Additional highlighted year(s). Default is None.
+        highlight_colors (list of str, optional): Custom colors for `highlight_years`. Default is None.
+        background_style (str, optional): Background line style ('grey' or 'pastel'). Default is 'grey'.
+        ylim (tuple, str, or None, optional): Y-axis limit override. Default is None.
+        dpi (int, optional): Output PNG resolution. Default is 300.
+        overwrite (bool, optional): If True, overwrites existing PNGs. Default is False.
+        show (bool, optional): If True, displays figures interactively. Default is False.
+        verbose (bool, optional): If True, prints verbose loading/skip status. Default is False.
+        **kwargs: Additional keyword arguments accepted for registry compatibility.
+
+    Returns:
+        dict: Summary dictionary with keys 'created', 'skipped', and 'output_dir'.
     """
     prod = prod.upper().strip()
     period = period.upper().strip()
