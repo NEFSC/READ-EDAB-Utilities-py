@@ -9,18 +9,18 @@ env = bootstrap_environment(verbose=False)
 
 """
 Purpose:
-    SHAPEFILE_UTILITIES is a collection of utility functions for finding and handling shapefiles.
+    SHAPEFILE_UTILITIES is a collection of utility functions for locating, loading,
+    and extracting subarea geometries from shapefiles.
 
 Main Functions:
-    - get_shapefile: Finds the shapefile path
-    - get_shapefile_subareas: Loads a shapefile and returns a list of subarea names from a specified column
-    - get_subarea_geometries: Loads a shapefile, optionally projects it to a target CRS, and returns a dictionary of {subarea_name: geometry}.
-    
+    - get_shapefile: Locates a shapefile (.shp) path within the configured shapefile directory.
+    - get_shapefile_subareas: Loads a shapefile and returns a unique list of subarea names from a specified or auto-detected string column.
+    - get_subarea_geometries: Loads a shapefile, optionally reprojects it to a target CRS, and returns a dictionary of {subarea_name: geometry}.
 
 Helper Functions:
-    
-    
-Copywrite: 
+    - None
+
+Copyright:
     Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
@@ -28,52 +28,53 @@ Copywrite:
 
 Author:
     This program was written on October 19, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
+
+Modification History:
     Oct 19, 2026 - KJWH: Initial code written
                          Added get_shapefile
     Oct 21, 2026 - KJWH: Added get_shapefile_subareas
     Oct 22, 2026 - KJWH: Updated get_shapefile_subareas functionality (now looking for string variables)
                          Added get_subarea_geometries()
     Nov 25, 2026 - KJWH: Added an error statement if the .crs is not found and defaults to EPSG:4326
-
-
-
+    Dec 14, 2026 - KJWH: Standardized module header, function docstrings, and numbered within-function comments to match NOAA/NEFSC documentation style.
 """
+
 
 def get_shapefile(shapefile_input, verbose=False):
     """
     Purpose:
-        Locates the correct .shp file within the configured env['shapefile_path'] directory structure.
-        Handles case-insensitive matching for both nested directories and file names.
-    
+        Locates the matching .shp file within the configured `env['shapefile_path']`
+        directory structure using case-insensitive matching for both subdirectory and filename.
+
     Input Parameters:
-        shapefile_input (str) - The requested base name of the shapefile (e.g., 'NES_EPU_NOESTUARIES').
-        verbose (bool, optional) - If True, prints directory search paths and error messages. Default is False.
+        shapefile_input (str): Requested base name or path of the shapefile (e.g., 'NES_EPU_NOESTUARIES').
+        verbose (bool, optional): If True, prints directory search paths and error messages. Default is False.
 
     Returns:
-        str or None - The absolute physical path to the matched .shp file, or None if not found.
+        str or None: Absolute path to the matched .shp file, or None if not found.
+
+    Examples:
+        # Resolve the Northeast US EPU shapefile path
+        shp_path = get_shapefile("NES_EPU_NOESTUARIES", verbose=True)
     """
-    # Extract the base name of the input (e.g., '/path/to/MyShape.shp' -> 'myshape')
+    # 1. Normalize input basename and validate root shapefile directory
     base_name = Path(shapefile_input).stem.lower()
-    
-    # Get the base shapefile path from the environment dictionary
     shape_root = env.get('shapefile_path')
-    
+
     if not shape_root or not shape_root.exists() or not shape_root.is_dir():
         if verbose:
             print(f"Error: Invalid or missing 'shapefile_path' in env: {shape_root}")
         return None
 
-    # Step 1: Find the matching subdirectory (case-insensitive)
+    # 2. Find the matching subdirectory (case-insensitive)
     available_dirs = [d for d in shape_root.iterdir() if d.is_dir()]
     matched_dir = None
-    
+
     for d in available_dirs:
         if d.name.lower() == base_name:
             matched_dir = d
             break
-            
+
     if not matched_dir:
         if verbose:
             print(f"Directory for '{base_name}' not found in {shape_root}.")
@@ -82,16 +83,15 @@ def get_shapefile(shapefile_input, verbose=False):
                 print(f"  - {d.name}")
         return None
 
-    # Step 2: Find the matching .shp file inside the matched directory (case-insensitive)
+    # 3. Find the matching .shp file inside the matched directory (case-insensitive)
     available_files = [f for f in matched_dir.iterdir() if f.is_file()]
     matched_shp = None
-    
+
     for f in available_files:
-        # Match both the .shp extension and the basename
         if f.suffix.lower() == '.shp' and f.stem.lower() == base_name:
             matched_shp = f
             break
-            
+
     if not matched_shp:
         if verbose:
             print(f"Correct .shp file not found in directory: {matched_dir.name}")
@@ -100,31 +100,39 @@ def get_shapefile(shapefile_input, verbose=False):
                 print(f"  - {f.name}")
         return None
 
-    # Return the resolved full path as a string (or you can return the Path object)
     return str(matched_shp)
+
 
 def get_shapefile_subareas(shapefile_input, subarea_column=None, verbose=False):
     """
     Purpose:
-        Loads a shapefile and extracts a unique list of subarea names from a specified metadata column.
-        If no column is provided, it automatically detects and selects the first string-based column.
-    
+        Loads a shapefile and extracts a unique list of subarea names from a specified
+        attribute column, or auto-detects the first string-based column if none is provided.
+
     Input Parameters:
-        shapefile_input (str) - The requested base name or path of the shapefile.
-        subarea_column (str, optional) - The specific attribute column to extract names from. 
-        verbose (bool, optional) - If True, prints auto-detection logic. Default is False.
+        shapefile_input (str): Requested base name or path of the shapefile.
+        subarea_column (str, optional): Specific attribute column to extract names from.
+            Auto-detected if None. Default is None.
+        verbose (bool, optional): If True, prints auto-detection logic. Default is False.
 
     Returns:
-        list - A list of unique subarea names (strings) found in the shapefile.
+        list or None: List of unique subarea names (strings) found in the shapefile,
+            or None if the shapefile cannot be located.
+
+    Examples:
+        # List all EPU subareas in the shapefile
+        subareas = get_shapefile_subareas("NES_EPU_NOESTUARIES", verbose=True)
     """
+    # 1. Resolve and load shapefile
     shapefile_path = get_shapefile(shapefile_input, verbose=verbose)
     if not shapefile_path:
         return None
 
     gdf = gpd.read_file(shapefile_path)
 
+    # 2. Resolve or validate subarea attribute column
     if not subarea_column:
-        # IDL Replicator: Find the first string/object column
+        # Replicate IDL behavior: select the first string/object column
         string_cols = gdf.select_dtypes(include=['object', 'string']).columns
         if len(string_cols) > 0:
             subarea_column = string_cols[0]
@@ -132,31 +140,40 @@ def get_shapefile_subareas(shapefile_input, subarea_column=None, verbose=False):
         else:
             raise ValueError("No string columns found in this shapefile to use as subarea names.")
     else:
-        # Validation: Ensure the provided column actually exists
         if subarea_column not in gdf.columns:
             raise ValueError(f"Provided subarea_column '{subarea_column}' does not exist. Available columns: {list(gdf.columns)}")
-            
-    # Return the unique names (e.g., ['MAB', 'GOM', 'SS', 'GB'])
+
+    # 3. Return unique subarea names (e.g., ['MAB', 'GOM', 'SS', 'GB'])
     return gdf[subarea_column].unique().tolist()
+
 
 def get_subarea_geometries(shapefile, subarea_column=None, subareas=None, target_crs=None, merge_all=False, verbose=False):
     """
     Purpose:
-        Loads a shapefile, optionally projects it to a target Coordinate Reference System (CRS), 
-        and extracts the polygon geometries for specified subareas. Can return individual subareas 
-        or a single merged boundary.
-    
+        Loads a shapefile, optionally reprojects it to a target Coordinate Reference System (CRS),
+        and extracts polygon geometries for specified subareas or a single merged boundary.
+
     Input Parameters:
-        shapefile (str) - The path to the shapefile to load.
-        subarea_column (str, optional) - The attribute column containing subarea names. Auto-detected if None.
-        subareas (list, optional) - A specific list of subarea names to extract. Extracts all if None.
-        target_crs (CRS object, optional) - The CRS to project the geometries into (e.g., for matching NetCDF grids).
-        merge_all (bool, optional) - If True, merges all geometries into a single "ALL" polygon. Default is False.
-        verbose (bool, optional) - If True, prints auto-detection logic. Default is False.
+        shapefile (str): Path to the shapefile to load.
+        subarea_column (str, optional): Attribute column containing subarea names.
+            Auto-detected if None. Default is None.
+        subareas (list, optional): Specific list of subarea names to extract.
+            Extracts all subareas if None. Default is None.
+        target_crs (CRS or str, optional): Target CRS to project geometries into
+            (e.g., to match NetCDF grids). Default is None.
+        merge_all (bool, optional): If True, merges all geometries into a single 'ALL' polygon.
+            Default is False.
+        verbose (bool, optional): If True, prints CRS warnings and auto-detection logic.
+            Default is False.
 
     Returns:
-        dict - A dictionary mapping subarea names (keys) to their corresponding shapely Geometries (values).
+        dict: Dictionary mapping subarea names (str) to their corresponding shapely geometries.
+
+    Examples:
+        # Extract GB and GOM geometries projected to EPSG:4326
+        geoms = get_subarea_geometries(shp_path, subareas=["GB", "GOM"], target_crs="EPSG:4326")
     """
+    # 1. Load shapefile and ensure CRS is defined (defaulting to EPSG:4326)
     gdf = gpd.read_file(shapefile)
 
     if gdf.crs is None:
@@ -166,24 +183,25 @@ def get_subarea_geometries(shapefile, subarea_column=None, subareas=None, target
 
     if target_crs is not None:
         gdf = gdf.to_crs(target_crs)
-    
+
     if target_crs and gdf.crs != target_crs:
         gdf = gdf.to_crs(target_crs)
 
     geometries = {}
-    
+
+    # 2. Return single merged geometry if requested
     if merge_all:
         geometries["ALL"] = gdf.geometry.union_all()
         return geometries
-        
-    # Auto-detect the first text column (Mimicking IDL's "FIRST STRING ATTRIBUTE")
+
+    # 3. Auto-detect first string attribute column if not provided
     if not subarea_column:
         string_cols = [col for col in gdf.columns if gdf[col].dtype in ['object', 'string'] and col != 'geometry']
         if string_cols:
             subarea_column = string_cols[0]
             if verbose: print(f"  ℹ️ Auto-detected subarea column: '{subarea_column}'")
 
-    # Group and extract by the subarea column
+    # 4. Group and union geometries by subarea (or fall back to row index)
     if subarea_column and subarea_column in gdf.columns:
         target_subareas = subareas if subareas else gdf[subarea_column].unique()
         for sa in target_subareas:
@@ -191,8 +209,7 @@ def get_subarea_geometries(shapefile, subarea_column=None, subareas=None, target
             if not sa_gdf.empty:
                 geometries[str(sa)] = sa_gdf.geometry.union_all()
     else:
-        # Fallback: Extract every row independently by index if no string columns exist at all
         for idx, row in gdf.iterrows():
             geometries[f"Feature_{idx}"] = row.geometry
-            
+
     return geometries

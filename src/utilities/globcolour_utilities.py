@@ -22,33 +22,35 @@ from utilities import (
 )
 
 """
-GLOBCOLOUR_UTILITIES downloads and prepares raw GlobColour daily NetCDF files for downstream analysis.
-The primary objectives are to fetch daily mapped (L3m) or binned (L3b) files from the Hermes/ACRI-ST
-FTPS server, append a missing time dimension, subset the global spatial grid to a predefined regional
-map (e.g., Northwest Atlantic - NWA), standardize file nomenclature, and inject comprehensive
-CF-compliant metadata.
+Purpose:
+    GLOBCOLOUR_UTILITIES downloads and prepares raw GlobColour daily NetCDF files for
+    downstream analysis. The primary objectives are to fetch daily mapped (L3m) or
+    binned (L3b) files from the Hermes/ACRI-ST FTPS server, append a missing time
+    dimension, subset the global spatial grid to a predefined regional map (e.g.,
+    Northwest Atlantic - NWA), standardize file nomenclature, and inject comprehensive
+    CF-compliant metadata.
 
 Main Functions:
     - run_globcolour_dataset: Orchestrates the optional download and preprocessing pipeline across all products within the dataset.
     - download_globcolour: Downloads daily GlobColour L3m (mapped) or L3b (binned) NetCDF files via curl over Explicit FTPS.
 
-Helper Functions & Classes:
+Helper Functions:
     - DualLogger: Mirrors stdout to both the terminal and a persistent log file simultaneously.
     - build_globcolour_map: Scans input directories and determines which files require processing based on modification times.
     - preprocess_globcolour: Performs the core xarray operations (time dimension addition, subsetting, metadata injection) and saves the output.
 
 References:
     GlobColour Product Documentation (http://www.globcolour.info)
-    
-Copyright: 
+
+Copyright:
     Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
-    This program was written by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
+    This program was written on August 19, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
+
 Modification History:
     Aug 19, 2026 - KJWH: Initial code written for GlobColour preprocessing and subsetting workflow.
     Oct 20, 2026 - KJWH: Added parallel processing functionality by integrating concurrent.futures.ProcessPoolExecutor into run_globcolour_dataset.
@@ -63,29 +65,36 @@ Modification History:
     Dec 08, 2026 - KJWH: Integrated download_globcolour() into run_globcolour_dataset() with combined download/preprocessing summary reporting.
                          Added logic to skip mapped preprocessing steps when binned (L3b) data is requested.
                          Standardized module and function docstrings (Purpose, Input Parameters, Returns).
+    Dec 14, 2026 - KJWH: Standardized module header, fixed Returns: formatting and parameter order in preprocess_globcolour(),
+                         and added Examples sections to match NOAA/NEFSC documentation style.
 """
 
-# 🎯 Add the DualLogger Class
+
+# --- LOGGING HELPER ---
+
 class DualLogger:
     """
-    Intercepts standard print statements and writes them to both the terminal 
+    Intercepts standard print statements and writes them to both the terminal
     and a persistent log file simultaneously.
     """
     def __init__(self, filepath):
         self.terminal = sys.stdout
         self.log = open(filepath, "a", encoding="utf-8")
-        
+
     def write(self, message):
         self.terminal.write(message)
         self.log.write(message)
-        self.log.flush() 
-        
+        self.log.flush()
+
     def flush(self):
         self.terminal.flush()
         self.log.flush()
-        
+
     def close(self):
         self.log.close()
+
+
+# --- DOWNLOAD & FILE MAPPING ---
 
 def download_globcolour(years=None, daterange=None, prods=None, methods=None,
                         get_mapped=False, version="4.2.1", recent=False, reverse_years=False,
@@ -95,34 +104,38 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
 ):
     """
     Purpose:
-        Download daily GlobColour NetCDF files from the Hermes/ACRI-ST FTPS server
+        Downloads daily GlobColour NetCDF files from the Hermes/ACRI-ST FTPS server
         using curl (Explicit FTPS with EPSV / --ftp-skip-pasv-ip), resolving local
-        target directories via get_filepath().
+        target directories via `get_filepath()`.
 
     Input Parameters:
         years (int, str, or list, optional): Year(s) to download. Defaults to 1997 through the current year.
-        daterange (tuple or list of str, optional): Two-element (start_date, end_date) in 'YYYYMMDD' or 'YYYY-MM-DD' format.
+        daterange (tuple or list of str, optional): Two-element (start_date, end_date) in 'YYYYMMDD' or 'YYYY-MM-DD' format. Default is None.
         prods (str or list of str, optional): Product(s) to download (e.g., 'CHL1'/'CHL', 'PAR', 'POC', 'PIC'). Defaults to ['CHL1', 'PAR', 'POC', 'PIC'].
         methods (str, list, or dict, optional): Merging method(s) per product. Defaults to CHL1->GSM and PAR/PIC/POC->AV.
-        get_mapped (bool, optional): If True, downloads L3m files into GLOBAL_4KM_DAILY_RAN; if False, downloads L3b files into BINNED_4KM_DAILY_RAN.
-        version (str, optional): GlobColour product version string (default is '4.2.1').
-        recent (bool, optional): If True, restricts downloads to the previous year and current year.
-        reverse_years (bool, optional): If True, iterates through years in reverse chronological order.
-        limit_rate (bool or str, optional): If True, caps curl speed at '500k'; or pass a curl rate string (e.g., '1M').
-        check_files (bool, optional): If True, counts existing local files without contacting the remote server.
-        overwrite (bool, optional): If True, re-downloads files even if they already exist locally.
-        ftp_user (str, optional): FTP username. Falls back to GLOBCOLOUR_FTP_USER env var or ~/.netrc.
-        ftp_password (str, optional): FTP password. Falls back to GLOBCOLOUR_FTP_PASS env var or ~/.netrc.
-        use_netrc (bool, optional): If True and no credentials are provided, passes --netrc to curl.
-        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via generate_logfile_path().
-        verbose (bool, optional): If True, prints download progress and summaries.
-        debug (bool, optional): If True, prints curl commands, listing warnings, and tracebacks.
-        dry_run (bool, optional): If True, lists matching remote files without creating directories or downloading.
+        get_mapped (bool, optional): If True, downloads L3m files into GLOBAL_4KM_DAILY_RAN; if False, downloads L3b files into BINNED_4KM_DAILY_RAN. Default is False.
+        version (str, optional): GlobColour product version string. Default is '4.2.1'.
+        recent (bool, optional): If True, restricts downloads to the previous year and current year. Default is False.
+        reverse_years (bool, optional): If True, iterates through years in reverse chronological order. Default is False.
+        limit_rate (bool or str, optional): If True, caps curl speed at '500k'; or pass a curl rate string (e.g., '1M'). Default is None.
+        check_files (bool, optional): If True, counts existing local files without contacting the remote server. Default is False.
+        overwrite (bool, optional): If True, re-downloads files even if they already exist locally. Default is False.
+        ftp_user (str, optional): FTP username. Falls back to GLOBCOLOUR_FTP_USER env var or ~/.netrc. Default is None.
+        ftp_password (str, optional): FTP password. Falls back to GLOBCOLOUR_FTP_PASS env var or ~/.netrc. Default is None.
+        use_netrc (bool, optional): If True and no credentials are provided, passes --netrc to curl. Default is True.
+        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via `generate_logfile_path()`. Default is None.
+        verbose (bool, optional): If True, prints download progress and summaries. Default is True.
+        debug (bool, optional): If True, prints curl commands, listing warnings, and tracebacks. Default is False.
+        dry_run (bool, optional): If True, lists matching remote files without creating directories or downloading. Default is False.
 
     Returns:
         dict: Summary counts with keys 'downloaded' (int), 'skipped' (int), and 'failed' (int).
+
+    Examples:
+        # Download recent mapped CHL and PAR files with rate limiting
+        download_globcolour(prods=["CHL", "PAR"], get_mapped=True, recent=True, limit_rate="500k")
     """
-    # --- Logging setup ---
+    # --- LOGGING SETUP ---
     original_stdout = sys.stdout
     if logfile in ["auto", True]:
         logfile = generate_logfile_path("globcolour_download", dataset="GLOBCOLOUR", env_dict=env)
@@ -140,7 +153,7 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
     total_skipped = 0
     total_failed = 0
     try:
-        # --- Version & remote base URL ---
+        # --- VERSION & REMOTE BASE URL ---
         if not isinstance(version, str):
             raise TypeError("version input must be a string")
         clean_version = version.replace("VERSION_", "")
@@ -151,7 +164,7 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
             raise ValueError(f"Unsupported GlobColour version: {clean_version}")
         sftp_base = ftp_bases[clean_version]
 
-        # --- Auth setup ---
+        # --- AUTH SETUP ---
         ftp_user = ftp_user or os.environ.get("GLOBCOLOUR_FTP_USER")
         ftp_password = ftp_password or os.environ.get("GLOBCOLOUR_FTP_PASS")
 
@@ -162,14 +175,14 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
         else:
             raise ValueError("Provide ftp_user/ftp_password, set GLOBCOLOUR_FTP_USER/PASS, or enable use_netrc=True.")
 
-        # --- Rate limit ---
+        # --- RATE LIMIT ---
         curl_limit = []
         if limit_rate is True:
             curl_limit = ["--limit-rate", "500k"]
         elif isinstance(limit_rate, str) and limit_rate.strip():
             curl_limit = ["--limit-rate", limit_rate.strip()]
 
-        # --- Products, local name mapping, & default methods ---
+        # --- PRODUCTS, LOCAL NAME MAPPING, & DEFAULT METHODS ---
         default_methods = {
             "CHL1": ["GSM"],
             "PAR": ["AV"],
@@ -191,7 +204,7 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
         # Allow users to pass either 'CHL' or 'CHL1'
         prods = ["CHL1" if p == "CHL" else p for p in prods]
 
-        # --- Date range calculation (clamped to GlobColour start: 1997-09-04 -> today) ---
+        # --- DATE RANGE CALCULATION (CLAMPED TO 1997-09-04 -> TODAY) ---
         sensor_start = pd.Timestamp("1997-09-04")
         sensor_end = pd.Timestamp(date.today())
 
@@ -356,23 +369,25 @@ def download_globcolour(years=None, daterange=None, prods=None, methods=None,
             "failed": total_failed,
         }
 
+
 def build_globcolour_map(input_files, output_dir, overwrite=False, verbose=False):
     """
     Purpose:
-        Compares a list of input files against the target output directory to determine 
-        which files are missing or out-of-date. It builds a processing task map and extracts
-        dataset metadata needed for standardized file naming.
-    
+        Compares a list of raw input files against the target output directory to
+        determine which files are missing or out-of-date, building a processing task
+        map and extracting dataset metadata for standardized file naming.
+
     Input Parameters:
         input_files (list): List of absolute file paths to the raw source NetCDF files.
         output_dir (str): Path to the directory where processed files should be saved.
-        overwrite (bool, optional): If True, forces all files to be marked for processing regardless of modification time.
-        verbose (bool, optional): If True, prints progress and summary statistics.
-        
+        overwrite (bool, optional): If True, forces all files to be marked for processing
+            regardless of modification time. Default is False.
+        verbose (bool, optional): If True, prints progress and summary statistics. Default is False.
+
     Returns:
-        tuple
-            - processing_map (dict): A dictionary mapping original filenames to their task parameters.
-            - dataset_info (dict): Parsed metadata components (dataset, version, grid, product) for the directory.
+        tuple: (processing_map, dataset_info) where `processing_map` is a dict mapping
+            original filenames to task parameters, and `dataset_info` is a dict of
+            parsed metadata components (dataset, version, grid, product).
     """
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
@@ -381,68 +396,70 @@ def build_globcolour_map(input_files, output_dir, overwrite=False, verbose=False
     parsed_info = parse_dataset_info(output_dir)
     dataset_info = parsed_info[0] if isinstance(parsed_info, list) else parsed_info
 
-    # Extract dates using your custom utility
+    # 2. Extract dates from source filenames
     dates = get_source_file_dates(input_files, format="yyyymmdd", placeholder=None)
 
+    # 3. Evaluate freshness and build task map
     processing_map = {}
     up_to_date_count = 0
 
-    # Zip files and dates together to build the map
     for in_path, date_str in zip(input_files, dates):
         if not date_str:
             if verbose: print(f"  ⚠️ Skipping {os.path.basename(in_path)}: Could not parse date.")
             continue
-            
+
         filename = os.path.basename(in_path)
-            
+
         # Construct standard output filename using parsed info
         out_name = f"D_{date_str}-{dataset_info['dataset']}-{dataset_info['product']}.nc"
         out_path = os.path.join(output_dir, out_name)
-        
+
         is_up_to_date = False
-        
-        # Freshness Check
+
+        # Freshness check
         if os.path.exists(out_path) and not overwrite:
             if os.path.getmtime(out_path) > os.path.getmtime(in_path):
                 is_up_to_date = True
-                
+
         if is_up_to_date:
             up_to_date_count += 1
-            
+
         processing_map[filename] = {
             "input": in_path,
             "output": out_path,
             "date_str": date_str,
             "is_up_to_date": is_up_to_date
         }
-        
+
     if verbose:
         print(f"  📁 Output Dir:  {output_dir}")
         print(f"  ✅ Up-to-date:  {up_to_date_count}/{len(input_files)}")
         print(f"  ⏳ To process:  {len(input_files) - up_to_date_count} files")
-        
+
     return processing_map, dataset_info
 
+
+# --- PREPROCESSING & PIPELINE ORCHESTRATION ---
 
 def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=False, delete_corrupt=False):
     """
     Purpose:
-        Processes a single GlobColour file by extracting the date to create a time dimension,
-        spatially subsetting to the target region, and injecting CF-compliant global metadata.
-    
+        Processes a single GlobColour file by adding a time dimension from the file date,
+        spatially subsetting to the target region, injecting CF-compliant global metadata,
+        and saving the standardized NetCDF4 output.
+
     Input Parameters:
-        task (dict): A dictionary containing 'input', 'output', and 'date_str' for the file to process.
+        task (dict): Dictionary containing 'input', 'output', and 'date_str' for the file to process.
+        map_subset (str): Regional string identifier (e.g., 'NWA') to subset the data.
         dataset_info (dict): Dictionary containing parsed dataset attributes (dataset, version, product, etc.).
-        map_subset (str): The regional string identifier (e.g., 'NWA') to subset the data.
-        verbose (bool, optional): If True, prints step-by-step progress.
-        debug (bool, optional): If True, prints detailed traceback information upon failure.
-        delete_corrupt (bool, optional): If True, delete any corrupt files
-        
-    Returns
-    -------
-        tuple:
-            - success (bool): True if the file was processed and saved successfully, False otherwise.
-            - corrupt_files (list): List of strings identifying any corrupt source files encountered.
+        verbose (bool, optional): If True, prints step-by-step progress. Default is False.
+        debug (bool, optional): If True, prints detailed traceback information upon failure. Default is False.
+        delete_corrupt (bool, optional): If True, deletes any corrupt source files detected. Default is False.
+
+    Returns:
+        tuple: (success, corrupt_files) where `success` is a bool indicating whether the
+            file was processed and saved cleanly, and `corrupt_files` is a list of
+            strings identifying any corrupt source files encountered.
     """
     # NetCDF sanitizer to strip out unhashable dictionaries
     def sanitize_for_netcdf(dataset):
@@ -459,50 +476,45 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
                         set(val)
                     except TypeError:
                         obj.attrs[k] = str(val)
-            
+
             # 2. Clean Encodings (xarray hides chunking dicts here that crash to_netcdf)
             for k, val in list(obj.encoding.items()):
                 if isinstance(val, dict) or val is None:
                     del obj.encoding[k]
-                    
+
         return dataset
-    
+
     in_path = task['input']
     out_path = task['output']
     date_str = task['date_str']
     ds = None
     corrupt_files = []
-    
+
     try:
+        # 1. Open dataset and preserve original variable attributes
         if debug: print(f"    📖 Opening {os.path.basename(in_path)}...")
         ds = xr.open_dataset(in_path, engine='h5netcdf')
 
-        # Save a copy of the attributes for every data variable in the file
         orig_var_attrs = {var: ds[var].attrs.copy() for var in ds.data_vars}
-        
-        # Add missing time dimension
+
+        # 2. Add missing time dimension and spatially subset to target region
         if 'time' not in ds.coords:
             parsed_date = pd.to_datetime(date_str, format='%Y%m%d')
             if debug: print(f"      🕒 Adding time dimension for {parsed_date.date()}...")
             ds = ds.expand_dims('time').assign_coords(time=[parsed_date])
-            
-        # Subset to predefined region
+
         if map_subset and map_subset != "GLOB":
             if debug: print(f"      🗺️ Subsetting to region: {map_subset}...")
             ds = subset_dataset(ds, map_subset)
-            
-        # 3. Add Global metadata
+
+        # 3. Assemble and inject CF-compliant global metadata
         if debug: print(f"      🏷️ Updating metadata attributes...")
-        
-        # Base Attributes
+
         attrs = get_default_metadata(sheet="General")
         attrs = attrs | get_lut_metadata(add_program="Ecosystem Dynamics and Assessment Branch")
-      
-        # Geospatial & Temporal Attributes
         attrs = attrs | get_geospatial_metadata(dataset=ds)
         attrs = attrs | get_temporal_metadata(ds=ds)
 
-        # Copy specific global attributes
         keys_to_copy = [
             "product_level", "product_version", "product_type",
             "parameter_code", "spatial_resolution", "parameter",
@@ -512,7 +524,6 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
             if k in ds.attrs:
                 attrs[k] = ds.attrs[k]
 
-        # Product Specific Attributes
         try:
             attrs["product_name"] = build_product_attributes(dataset_info['product'])["long_name"]
             attrs = attrs | get_summary_metadata(dataset_info['product'])
@@ -520,32 +531,27 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
         except Exception as e:
             if debug: print(f"      ⚠️ Product metadata warning: {e}")
 
-        # Modification History
         new_history = f"{get_current_utc_timestamp()} Added time coordinate and subset to {map_subset} from global file {os.path.basename(in_path)}."
         attrs["history"] = f"{ds.attrs.get('history', '')}\n{new_history}".strip()
-        
-        # Source Metadata
+
         try:
             source_meta = get_source_metadata(dataset_info["dataset"], dataset_version=dataset_info["version"], source_prefix=f"source",ds_attrs=ds.attrs)
             attrs = attrs | source_meta
         except Exception as e:
             if debug: print(f"      ⚠️ Source metadata warning: {e}")
 
-        # Assign updated attributes
         ds.attrs = attrs
 
-        # Restore original variable attributes
         for var, v_attrs in orig_var_attrs.items():
             if var in ds.data_vars:
                 ds[var].attrs = v_attrs
 
-        # Sanitize dataset immediately before saving
         ds = sanitize_for_netcdf(ds)
 
         # 4. Save output
         if verbose: print(f"      💾 Saving {os.path.basename(out_path)}...")
         ds.to_netcdf(out_path, format='NETCDF4', engine='h5netcdf')
-        
+
         return True, corrupt_files
 
     except Exception as e:
@@ -555,11 +561,11 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
         # Detect if the input file is physically corrupt
         bad_files_info = corrupt_file_detector([in_path])
 
-        # FALLBACK: If the detector misses it but the error explicitly indicates chunk corruption
+        # Fallback: if the detector misses it but the error explicitly indicates chunk corruption
         error_str = str(e).lower()
         if not bad_files_info and ("synchronously read data" in error_str or "filter returned failure" in error_str or "hdf" in error_str):
             bad_files_info = [(in_path, "HDF5 Data Chunk/Filter Read Failure")]
-        
+
         if bad_files_info:
             for p, err in bad_files_info:
                 corrupt_files.append(f"{p} ({err})")
@@ -569,14 +575,12 @@ def preprocess_globcolour(task, map_subset, dataset_info, verbose=False, debug=F
                         if verbose: print(f"  🗑️ Deleted corrupt SOURCE file: {os.path.basename(p)}")
                     except Exception as del_e:
                         if verbose: print(f"  🚨 Failed to delete corrupt file {os.path.basename(p)}: {del_e}")
-                        
-        return False, corrupt_files # Return tuple on failure
-        
+
+        return False, corrupt_files
+
     finally:
         if ds is not None: ds.close()
         gc.collect()
-
-
 
 
 def run_globcolour_dataset(prods=None, map_subset="NWA", 
@@ -590,34 +594,41 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
         preprocessing loop for each product (skipping preprocessing when binned L3b data is requested).
 
     Input Parameters:
-        prods (str or list of str, optional): Specific product(s) to download/process. If None, runs all available.
-        map_subset (str, optional): Regional string identifier (default is 'NWA') to subset the dataset.
-        overwrite (bool, optional): If True, forces regeneration (and re-download if download=True) of all files.
-        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via generate_logfile_path().
-        verbose (bool, optional): If True, prints detailed pipeline progress.
-        debug (bool, optional): If True, prints tracebacks for any failed processing tasks.
-        parallel_runs (int, optional): Number of files to process in parallel (default is 1).
-        dry_run (bool, optional): If True, simulates downloads and processing without writing to disk.
-        delete_corrupt (bool, optional): If True, deletes any corrupt source files detected.
-        download (bool, optional): If True, runs download_globcolour() before scanning local files.
-        download_kwargs (dict, optional): Extra keyword arguments forwarded to download_globcolour()
-            (e.g., {'recent': True, 'get_mapped': True, 'limit_rate': '500k'}).
+        prods (str or list of str, optional): Specific product(s) to download/process. If None, runs all available. Default is None.
+        map_subset (str, optional): Regional string identifier to subset the dataset. Default is 'NWA'.
+        overwrite (bool, optional): If True, forces regeneration (and re-download if download=True) of all files. Default is False.
+        logfile (str or bool, optional): Path to log file, or True/'auto' to autogenerate via `generate_logfile_path()`. Default is None.
+        verbose (bool, optional): If True, prints detailed pipeline progress. Default is True.
+        debug (bool, optional): If True, prints tracebacks for any failed processing tasks. Default is False.
+        parallel_runs (int, optional): Number of files to process in parallel. Default is 1.
+        dry_run (bool, optional): If True, simulates downloads and processing without writing to disk. Default is False.
+        delete_corrupt (bool, optional): If True, deletes any corrupt source files detected. Default is False.
+        download (bool, optional): If True, runs `download_globcolour()` before scanning local files. Default is False.
+        download_kwargs (dict, optional): Extra keyword arguments forwarded to `download_globcolour()`
+            (e.g., {'recent': True, 'get_mapped': True, 'limit_rate': '500k'}). Default is None.
 
     Returns:
-        None
-    """
+        None: Processed NetCDF files are written directly to disk.
 
+    Examples:
+        # Download recent mapped CHL files and preprocess to NWA using 4 workers
+        run_globcolour_dataset(
+            prods="CHL", map_subset="NWA", download=True,
+            download_kwargs={"recent": True, "get_mapped": True},
+            parallel_runs=4, logfile="auto"
+        )
+    """
     # Normalize prods input
     if prods is not None:
         if isinstance(prods, str):
             prods = [prods.upper().strip()]
         else:
             prods = [p.upper().strip() for p in prods]
-    
+
     original_stdout = sys.stdout
 
     if logfile in ["auto", True]:
-        logfile = generate_logfile_path("globcolour", dataset="GLOBCOLOUR", env_dict=env)    
+        logfile = generate_logfile_path("globcolour", dataset="GLOBCOLOUR", env_dict=env)
 
     should_log = verbose or bool(logfile)
 
@@ -630,11 +641,11 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
         print("="*80)
 
     try:
-        if should_log: 
+        if should_log:
             mode = "[DRY RUN] " if dry_run else ""
             print(f"🚀 {mode} Initializing GLOBCOLOUR preprocessing pipeline...")
-        
-       # --- OPTIONAL STEP 0: DOWNLOAD NEW SOURCE FILES ---
+
+        # --- OPTIONAL STEP 0: DOWNLOAD NEW SOURCE FILES ---
         dl_summary = None
         if download:
             if should_log:
@@ -654,7 +665,7 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                 skip_preprocessing = True
                 if should_log:
                     print("\n⏭️ Binned (L3b) data requested — skipping mapped preprocessing steps.")
-       
+
         if not skip_preprocessing:
             # Fetch the dictionary of products and paths
             prod_dict = get_dataset_products('GLOBCOLOUR')
@@ -663,24 +674,20 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
             global_successful = 0
             global_failed = 0
             all_corrupt_inputs = set()
-            
+
             # Parse the nested dictionary structure
             # e.g., {'SOURCE': {'GLOBAL_4KM_DAILY': {'CHL': '/path/...', 'PAR': '/path/...'}}}
             for source_key, source_level in prod_dict.items():
-                # Only process raw SOURCE files
                 if source_key != 'SOURCE':
                     continue
                 for res_key, res_level in source_level.items():
-                    # Only process the GLOBAL and DAILY base grids
                     if 'GLOBAL' not in res_key or 'DAILY' not in res_key:
                         continue
                     for prod_name, input_dir in res_level.items():
-
-                        # Filter: Skip this product if it wasn't requested
                         if prods and prod_name.upper() not in prods:
                             continue
 
-                        if should_log: print(f"🧪 Processing product: {prod_name} ({source_key} -> {res_key})")   
+                        if should_log: print(f"🧪 Processing product: {prod_name} ({source_key} -> {res_key})")
 
                         # 1. Fetch input files using get_prod_files looking for GLOBAL files
                         input_files = get_prod_files(prod_name, dataset='GLOBCOLOUR', map_subset='GLOBAL', verbose=debug)
@@ -703,21 +710,20 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                         if not tasks_to_run:
                             if should_log: print(f"🏁 {prod_name} COMPLETE: All files are up-to-date.")
                             continue
-                        
+
                         # 6. Log "dry run" files
                         if dry_run:
                             if should_log: print(f"    🌵 [DRY RUN] Would process {len(tasks_to_run)} files.")
                             continue
 
-                        # 7. Process files
-                        # Sequential Execution
+                        # 7. Process files (sequential vs. parallel)
                         if parallel_runs == 1:
                             for filename, task in tasks_to_run.items():
                                 success, corrupt_files = preprocess_globcolour(
-                                    task=task, 
-                                    dataset_info=dataset_info, 
-                                    map_subset=map_subset, 
-                                    verbose=verbose, 
+                                    task=task,
+                                    dataset_info=dataset_info,
+                                    map_subset=map_subset,
+                                    verbose=verbose,
                                     debug=debug,
                                     delete_corrupt=delete_corrupt
                                 )
@@ -726,8 +732,6 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                                     successful += 1
                                 else:
                                     failed += 1
-                                    
-                        # Parallel Execution
                         else:
                             if should_log: print(f"  ⚡ Launching {len(tasks_to_run)} parallel tasks across {parallel_runs} workers...")
                             with concurrent.futures.ProcessPoolExecutor(max_workers=parallel_runs) as executor:
@@ -735,7 +739,7 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                                     executor.submit(preprocess_globcolour, task=task, map_subset=map_subset, dataset_info=dataset_info, verbose=verbose, debug=debug, delete_corrupt=delete_corrupt): filename
                                     for filename, task in tasks_to_run.items()
                                 }
-                                
+
                                 for future in concurrent.futures.as_completed(future_to_file):
                                     filename = future_to_file[future]
                                     try:
@@ -751,7 +755,7 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                                     except Exception as e:
                                         failed += 1
                                         if should_log: print(f"      ❌ [Parallel] Exception on {filename}: {e}")
-                                
+
                         if should_log: print(f"🏁 {prod_name} COMPLETE: {successful} processed, {failed} failed.")
                         global_successful += successful
                         global_failed += failed
@@ -777,7 +781,6 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
                 action = "DELETED" if delete_corrupt else "IDENTIFIED (Run with delete_corrupt=True to remove)"
                 print(f"\n🚨 CORRUPT SOURCE FILES {action} ({len(all_corrupt_inputs)}):")
                 for err_str in sorted(all_corrupt_inputs):
-                    # 🎯 Safely split the path from the error message
                     if " (" in err_str:
                         file_path, error_msg = err_str.rsplit(" (", 1)
                         print(f"  • {os.path.basename(file_path)} ({error_msg}")
@@ -790,14 +793,10 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
         print(f"❌ CRITICAL PIPELINE ERROR: {e}")
         if debug:
             traceback.print_exc()
-            
+
     finally:
-        # 🎯 Clean up the terminal hooks
         if logfile and logfile not in ["auto", True]:
             print(f"\n🔴 PIPELINE RUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
             print("="*80 + "\n")
             sys.stdout.close()
             sys.stdout = original_stdout
-
-# Example usage:
-# run_globcolour_workflow("/path/to/raw/globcolour", "/path/to/processed/globcolour", region="NES")

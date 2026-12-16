@@ -25,16 +25,22 @@ from utilities import dataset_defaults, get_daterange, get_default_product_datas
 
 
 """
-CALC_PHYTOSIZECLASS create daily phytoplankton size class files from daily satellite chlorophyll (CHL) and sea surface temperature (SST) inputs.
-It uses the Northeast U.S. regionally tuned phytoplankton size class model based on Turner et al. (2021) to compute the micro, nano, and picoplankton fractions of total chlorophyll.
+Purpose:
+    CALC_PHYTOSIZECLASS creates daily phytoplankton size class (PSC) NetCDF files
+    from daily satellite chlorophyll (CHL) and sea surface temperature (SST) inputs
+    using the Northeast U.S. regionally tuned Turner et al. (2021) model to compute
+    micro-, nano-, and picoplankton fractions of total chlorophyll.
+
 Main Functions:
-    - run_psc_pipeline: Main function to run the full pipeline
-    - build_psc_date_map: Constructs a date → (CHL, SST, PSC) file path mapping and determines which files need to be processed
-    - process_daily_psc: Runs the psc_models function using daily CHL and SST inputs, adds metadata, and saves the data as a netcdf file
-    - psc_turner: Calculates the micro, nano, and picoplankton fractions of total chlorophyll using the Turner et al. (2021) model
+    - run_psc_pipeline: Orchestrates the full daily phytoplankton size class pipeline across years.
+    - build_psc_date_map: Constructs a date -> (CHL, SST, PSC, is_up_to_date) file path mapping.
+    - process_daily_psc: Computes PSC fractions from daily CHL and SST DataArrays, attaches CF metadata, and saves NetCDF4 output.
+    - psc_turner: Computes micro-, nano-, and picoplankton fractions using the Turner et al. (2021) SST lookup model.
 
 Helper Functions:
-    - validate_inputs: Validates that input data arrays are xarray.DataArray and have matching shapes
+    - process_single_day: Standalone single-day worker function supporting sequential and parallel execution.
+    - validate_inputs: Validates that input CHL and SST arrays are xarray.DataArray objects with matching shapes and dimensions.
+    - DualLogger: Intercepts standard print statements and writes them to both the terminal and a persistent log file.
 
 Notes:
     To calculate phytoplankton size class chlorophyll contribution, multiply total chlorophyll with each size class fraction.
@@ -42,26 +48,28 @@ Notes:
 References:
     Turner, K.J., Mouw, C.B., Hyde, K.J.W., Morse, R., Ciochetto, A.B., 2021. Optimization and assessment of phytoplankton size class algorithms for ocean color data on the Northeast U.S. continental shelf. Remote Sensing of Environment 267, 112729. https://doi.org/10.1016/j.rse.2021.112729
 
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on August 06, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Aug 06, 2024 - KJWH: Initial code written
-    Aug 08, 2024 - KJWH: Updated how the coefficients are extracted and the data are returned
-    Sep 11, 2025 - KJWH: Converted to a full pipeline modeled after calc_primprod.py
-                         Updated documentation
-    Oct 15, 2026 - KJWH: Added DualLogger and updated logfile output
-    Oct 21, 2026 - KJWH: Forced h5netcdf engine in all .to_netcdf() calls
+
+Modification History:
+    Aug 06, 2024 - KJWH: Initial code written.
+    Aug 08, 2024 - KJWH: Updated how the coefficients are extracted and the data are returned.
+    Sep 11, 2025 - KJWH: Converted to a full pipeline modeled after calc_primprod.py.
+                         Updated documentation.
+    Oct 15, 2026 - KJWH: Added DualLogger and updated logfile output.
+    Oct 21, 2026 - KJWH: Forced h5netcdf engine in all .to_netcdf() calls.
     Nov 10, 2026 - KJWH: Updated build_psc_date_map() to pass daterange=dates down to get_prod_files() for immediate pre-ingestion file filtering.
                          Added the get_date_prod="CHL" anchor variable to build_psc_date_map() to strictly align the processing queue with available chlorophyll dates.
-    Nov 12, 2026 - KJWH: Now looping through dataset years in run_psc_pipeline() to optimize the processing workflow
-
+    Nov 12, 2026 - KJWH: Now looping through dataset years in run_psc_pipeline() to optimize the processing workflow.
+    Dec 14, 2026 - KJWH: Standardized module header (Purpose, Copyright, Modification History), added missing docstring
+                         for validate_inputs(), and standardized all function docstrings (Purpose, Input Parameters,
+                         Returns, Examples) to match NOAA/NEFSC documentation style.
 """
 
 class DualLogger:
@@ -86,6 +94,18 @@ class DualLogger:
         self.log.close()
 
 def validate_inputs(chl, sst):
+    """
+    Purpose:
+        Validates that input CHL and SST arrays are `xr.DataArray` instances with
+        matching shapes and dimensions before running the Turner PSC model.
+
+    Input Parameters:
+        chl (xr.DataArray): Daily chlorophyll-a concentration array.
+        sst (xr.DataArray): Daily sea surface temperature array aligned to `chl`.
+
+    Returns:
+        None: Raises TypeError or ValueError if validation fails.
+    """
     expected_type = xr.DataArray
     inputs = {"CHL": chl, "SST": sst}
     
@@ -110,16 +130,27 @@ def validate_inputs(chl, sst):
 def build_psc_date_map(chl_dataset=None, sst_dataset=None, get_date_prod="CHL", map_subset=None, input_period='D',
                        dates=None, overwrite=False, verbose=False, debug=False, **kwargs):
     """
-    Constructs a date→(CHL, SST, PSC) file path mapping using get_prod_files.
+    Purpose:
+        Constructs a date -> (chl_path, sst_path, psc_output_path, is_up_to_date)
+        processing map using `get_prod_files()` and compares output modification times
+        against input files.
 
-    Parameters:
-        dates (list of str): List of dates (YYYYMMDD) to process.
-        get_date_prod (str): Which product to use for date filtering.
-        chl_dataset, sst_dataset (str): Dataset identifiers. 
-        map_subset (str): The subset region (e.g. NES, NWA) to subset the data 
-        input_period (str): The period code (e.g. D, D7, W) of the input (and output) files
+    Input Parameters:
+        chl_dataset (str, optional): Chlorophyll dataset identifier (e.g., 'OCCCI'). Default is None.
+        sst_dataset (str, optional): SST dataset identifier (e.g., 'ACSPO', 'CORALSST'). Default is None.
+        get_date_prod (str, optional): Anchor product ('CHL' or 'SST') used to build the target date list
+            when `dates` is None. Default is 'CHL'.
+        map_subset (str, optional): Regional subset code (e.g., 'NES', 'NWA'). Default is None.
+        input_period (str, optional): Period code of input/output files (e.g., 'D'). Default is 'D'.
+        dates (list of str, optional): Date range or list of dates ('YYYYMMDD') to process. Default is None.
+        overwrite (bool, optional): Reserved flag for pipeline compatibility. Default is False.
+        verbose (bool, optional): If True, prints per-date status and missing-file warnings. Default is False.
+        debug (bool, optional): If True, passes debug logging to `get_prod_files()`. Default is False.
+        **kwargs: Additional keyword arguments accepted for pipeline compatibility.
+
     Returns:
-        dict: Mapping of date → (chl_path, sst_path, psc_output_path)
+        dict: Mapping of `'YYYYMMDD'` date strings to 4-element tuples
+            `(chl_path, sst_path, psc_output_path, is_up_to_date)`.
     """
 
     # Get files
@@ -205,7 +236,18 @@ def build_psc_date_map(chl_dataset=None, sst_dataset=None, get_date_prod="CHL", 
 
 def psc_turner(chl, sst):
     """
-    Calculate the phytoplankton size class fractions of total chlorophyll according to Turner et al. (2021).
+    Purpose:
+        Calculates micro-, nano-, and picoplankton size class fractions of total
+        chlorophyll-a using the Northeast U.S. regionally tuned Turner et al. (2021)
+        SST-dependent lookup table model.
+
+    Input Parameters:
+        chl (float, np.ndarray, or xr.DataArray): Chlorophyll-a concentration (mg m-3).
+        sst (float, np.ndarray, or xr.DataArray): Sea surface temperature (degrees C).
+
+    Returns:
+        tuple: `(fmicro, fnano, fpico, total_chl)` wrapped to match the input type and
+            coordinates of `chl`.
     """
     chl_template = chl  # Preserve original type/coords before converting
 
@@ -281,11 +323,20 @@ def psc_turner(chl, sst):
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 def process_daily_psc(chl, sst, output_psc_file, history=None, sourceinfo=None):
     """
-    Process daily CHL and SST inputs:
-    - Checks if data are valid and creates a valid data mask
-    - Computes phytoplankton size class using the Turner model
-    - Adds global and product metadata
-    - Saves processed output as a netcdf file
+    Purpose:
+        Processes aligned daily CHL and SST DataArrays: validates inputs, masks invalid
+        pixels, computes Turner et al. (2021) PSC fractions, attaches CF-compliant
+        variable and global metadata, and writes the NetCDF4 output file.
+
+    Input Parameters:
+        chl (xr.DataArray): Daily chlorophyll-a DataArray.
+        sst (xr.DataArray): Daily sea surface temperature DataArray aligned to `chl`.
+        output_psc_file (str or Path): Destination NetCDF4 output file path.
+        history (str, optional): Provenance history string to store in global attributes. Default is None.
+        sourceinfo (dict, optional): Nested metadata dict with 'CHL' and 'SST' dataset/version entries. Default is None.
+
+    Returns:
+        None: Writes the processed PSC NetCDF4 file directly to `output_psc_file`.
     """
     # 1️⃣ Check the chl and sst
     validate_inputs(chl, sst)
@@ -384,7 +435,28 @@ def process_daily_psc(chl, sst, output_psc_file, history=None, sourceinfo=None):
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 # --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 def process_single_day(date, chl_file, sst_file, output_file, sst_ds, chl_nc_var, sst_nc_var, map_subset, merged_info, verbose, debug):
-    """Standalone helper function to process a single day of PSC for parallel execution."""
+    """
+    Purpose:
+        Standalone worker function that opens a single day's CHL file, slices and aligns
+        the matching regridded SST time step, builds provenance history, and delegates
+        to `process_daily_psc()` for NetCDF4 output generation.
+
+    Input Parameters:
+        date (str): Target date string ('YYYYMMDD').
+        chl_file (str): Path to the daily CHL NetCDF file.
+        sst_file (str): Path to the source daily SST NetCDF file (used for history metadata).
+        output_file (str): Destination PSC NetCDF4 output path.
+        sst_ds (xr.Dataset): Batch-regridded SST dataset aligned to the CHL grid.
+        chl_nc_var (str): Internal NetCDF variable name for CHL.
+        sst_nc_var (str): Internal NetCDF variable name for SST.
+        map_subset (str or None): Regional subset code (e.g., 'NES').
+        merged_info (dict): Parsed dataset/version metadata dict for CHL and SST.
+        verbose (bool): If True, prints detailed progress updates.
+        debug (bool): If True, prints full tracebacks on error.
+
+    Returns:
+        tuple: `(date, success, elapsed_minutes, error_msg)` summarizing the day's run.
+    """
     start_time = time.perf_counter()
     try:
         chl_ds = xr.open_dataset(chl_file)
@@ -450,23 +522,33 @@ def run_psc_pipeline(chl_dataset=None,
                     logfile=None
                     ):
     """
-    Runs the full phytoplankton size class pipeline:
-    - Builds date→file map
-    - Regrids SST in batch
-    - Processes daily CHL/SST into PSC outputs
+    Purpose:
+        Orchestrates the full daily Phytoplankton Size Class (PSC) pipeline year by year:
+        builds date-to-file maps, batch-regrids SST onto the CHL grid, and computes and
+        writes daily Turner et al. (2021) PSC NetCDF4 outputs sequentially or in parallel.
 
-    Parameters:
-        chl_dataset, sst_dataset (str): Dataset identifiers
-        daterange (list of str): Dates to process (YYYYMMDD)
-        map_subset (str): The subset region (e.g. NES, NWA) to subset the data 
-        overwrite (bool): If True, reprocess even if output is up-to-date
-        verbose (bool): If True, print progress
-        logfile (str): Optional file to log the progress
-    
-    Example:
-        run_psc_pipeine() # Uses the default datasets and will process the full daterange
-        run_psc_pipeline(sst_dataset="CORALSST",daterange=['19980101','19980131']) # specifies a dataset and a daterange
+    Input Parameters:
+        chl_dataset (str, optional): Chlorophyll dataset identifier (e.g., 'OCCCI').
+            Defaults to the default CHL dataset if None. Default is None.
+        sst_dataset (str, optional): SST dataset identifier (e.g., 'ACSPO', 'CORALSST'). Default is None.
+        daterange (list of str, optional): Date range (`['YYYYMMDD', 'YYYYMMDD']`) to process.
+            Defaults to the full dataset record if None. Default is None.
+        map_subset (str, optional): Regional subset code (e.g., 'NES', 'NWA'). Default is 'NES'.
+        parallel_runs (int, optional): Number of parallel worker processes. Default is 1.
+        overwrite (bool, optional): If True, reprocesses dates even if outputs are up-to-date. Default is False.
+        verbose (bool, optional): If True, prints detailed progress updates. Default is False.
+        debug (bool, optional): If True, prints full tracebacks on error. Default is False.
+        logfile (str or bool, optional): Log file path, or 'auto'/True to autogenerate. Default is None.
 
+    Returns:
+        None: Daily PSC NetCDF4 files are written directly to disk.
+
+    Examples:
+        # Process the full default CHL/SST record for the NES region
+        run_psc_pipeline(logfile="auto", verbose=True)
+
+        # Process January 1998 using CORALSST
+        run_psc_pipeline(sst_dataset="CORALSST", daterange=["19980101", "19980131"])
     """
     map_subset = map_subset or "NES"  # Default to NES if None provided
 

@@ -22,19 +22,26 @@ env = bootstrap_environment(verbose=False)
 
 """
 Purpose:
-    CALC_PHTYOBLOOMS calculated the phytoplankton bloom metrics at both the extracted time series and gridded data levels. 
-    Phytoplankton blooms are determined using a combination of a threshold and rate of change criteria. 
-    Bloom metrics include initiation, peak day, termination, duration and total bloom biomass.
+    CALC_PHYTOBLOOMS calculates phytoplankton bloom metrics from extracted satellite
+    chlorophyll time-series NCCSV files using a combined threshold and rate-of-change
+    (ROC) methodology. Metrics include initiation, peak day, termination, duration,
+    and integrated bloom biomass across both calendar and biological years.
 
 Main Functions:
-    - 
-    
-    
+    - run_phytobloom_pipeline: Orchestrates the end-to-end phytoplankton bloom detection and annual summary pipeline across regions, datasets, and periods.
+    - detect_threshold_blooms: Smooths extracted CHL time series, computes daily ROC, flags threshold exceedances, and detects discrete bloom events per subarea.
+    - detect_bloom_events_roc: Identifies discrete bloom events and resolves initiation, peak, and termination timing using Threshold + ROC + trough snapping.
+    - compute_annual_bloom_metrics: Aggregates daily and event-level bloom outputs into calendar and biological year summary metrics per subarea.
 
 Helper Functions:
-    
-    
-Copywrite: 
+    - smooth_chl_series: Smooths a 1D chlorophyll Series using Savitzky-Golay (deriv=0 or deriv=1) or LOWESS while preserving NaNs.
+    - integrate_chl: Computes trapezoidal integrated chlorophyll (mg m^-3 * days), optionally above a threshold.
+    - classify_bloom_season: Classifies a bloom event into Winter, Spring, Summer, or Fall by peak day-of-year.
+    - _resolve_single_file: Normalizes a single path string or 1-element list/tuple into a single file path.
+    - _write_nccsv: Writes a DataFrame to an ERDDAP-compatible NCCSV file reusing source *GLOBAL* metadata.
+    - DualLogger: Intercepts standard print statements and writes them to both the terminal and a persistent log file.
+
+Copyright:
     Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
@@ -42,9 +49,11 @@ Copywrite:
 
 Author:
     This program was written on November 24, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Nov 24, 2026 - KJWH: Initial code written
+
+Modification History:
+    Nov 24, 2026 - KJWH: Initial code written.
+    Dec 14, 2026 - KJWH: Standardized module header (Purpose, Main/Helper Functions, Copyright, Modification History)
+                         and all function docstrings (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC style.
 """
 
 class DualLogger:
@@ -69,7 +78,18 @@ class DualLogger:
         self.log.close()
 
 def _resolve_single_file(file_input, label="file"):
-    """Accepts a single path string or a 1-element list/tuple of paths."""
+    """
+    Purpose:
+        Normalizes a single file path string or a 1-element list/tuple into a single
+        file path, raising an error if empty or ambiguous.
+
+    Input Parameters:
+        file_input (str, Path, list, or tuple): Single path or 1-element sequence of paths.
+        label (str, optional): Descriptive label used in error messages. Default is 'file'.
+
+    Returns:
+        str or Path: Resolved single file path.
+    """
     if isinstance(file_input, (list, tuple)):
         if len(file_input) == 0:
             raise FileNotFoundError(f"No {label} found (empty list passed).")
@@ -80,7 +100,17 @@ def _resolve_single_file(file_input, label="file"):
 
 
 def classify_bloom_season(doy):
-    """Classifies a bloom by its peak Day-of-Year (DOY 1–366)."""
+    """
+    Purpose:
+        Classifies a phytoplankton bloom event into a meteorological/ecological season
+        ('Winter', 'Spring', 'Summer', or 'Fall') based on its peak Day-of-Year.
+
+    Input Parameters:
+        doy (int): Peak Day-of-Year (1 to 366).
+
+    Returns:
+        str: Season label ('Winter': 1-59, 'Spring': 60-152, 'Summer': 153-244, 'Fall': 245-366).
+    """
     if 1 <= doy <= 59:
         return 'Winter'
     elif 60 <= doy <= 152:
@@ -93,8 +123,18 @@ def classify_bloom_season(doy):
 
 def integrate_chl(dates, chl_vals, threshold=None):
     """
-    Computes trapezoidal integrated chlorophyll (mg m^-3 * days) over valid points.
-    If `threshold` is provided, values below the threshold are zeroed out prior to integration.
+    Purpose:
+        Computes trapezoidal integrated chlorophyll (mg m^-3 * days) over valid (non-NaN)
+        observations, optionally zeroing out values below `threshold` prior to integration.
+
+    Input Parameters:
+        dates (np.ndarray): Array of datetime64 timestamps.
+        chl_vals (np.ndarray): 1D numeric array of chlorophyll concentrations aligned with `dates`.
+        threshold (float or None, optional): Minimum chlorophyll threshold; values below this
+            are set to 0.0 before integration. Default is None.
+
+    Returns:
+        float: Trapezoidally integrated chlorophyll in mg m^-3 * days (0.0 if fewer than 2 valid points).
     """
     mask = ~np.isnan(chl_vals)
     if mask.sum() < 2:
@@ -108,15 +148,19 @@ def integrate_chl(dates, chl_vals, threshold=None):
 def smooth_chl_series(series, method='savgol', window=15, poly=3, deriv=0, frac=0.00117):
     """
     Purpose:
-        Smooths a 1D chlorophyll pandas Series while preserving original NaNs.
-        Supports 'savgol' (default: 15-day window, polyorder 3) and 'lowess'.
+        Smooths a 1D chlorophyll pandas Series (or computes its first derivative for ROC)
+        using Savitzky-Golay or LOWESS filtering while preserving original NaN positions.
 
     Input Parameters:
-        verbose (bool): If True, prints progress updates.
-        
+        series (pd.Series): Chronologically ordered 1D chlorophyll concentration Series.
+        method (str, optional): Smoothing method, 'savgol' or 'lowess'. Default is 'savgol'.
+        window (int, optional): Savitzky-Golay filter window length (must be odd). Default is 15.
+        poly (int, optional): Savitzky-Golay polynomial order. Default is 3.
+        deriv (int, optional): Derivative order for Savitzky-Golay (0 = smoothed values, 1 = daily ROC). Default is 0.
+        frac (float, optional): Fraction of data used by LOWESS when `method='lowess'`. Default is 0.00117.
 
     Returns:
-        
+        pd.Series: Smoothed (or derivative) Series aligned to `series.index` with original NaNs preserved.
     """
 
     y = series.astype(float).copy()
@@ -150,10 +194,27 @@ def detect_threshold_blooms(chl_file, clim_file, var_name='CHL_Median', thld=0.1
                             smooth_method='savgol', window=15, poly=3, frac=0.00117,
                             save_output=True, **roc_kwargs):
     """
-    Reads extracted chlorophyll timeseries and ANNUAL climatology NCCSVs, smooths the
-    target CHL column and computes its daily rate of change (ROC) per subarea, flags
-    threshold exceedances ('is_bloom'), runs ROC bloom event detection ('bloom_id'),
-    and optionally writes the updated daily NCCSV.
+    Purpose:
+        Reads extracted chlorophyll time-series and ANNUAL climatology NCCSV files,
+        smooths the target CHL column and computes its daily rate of change (ROC) per
+        subarea, flags threshold exceedances ('is_bloom'), runs ROC bloom event detection
+        ('bloom_id'), and optionally writes the updated daily metrics NCCSV.
+
+    Input Parameters:
+        chl_file (str or list): Path (or 1-element list) to the extracted CHL STATS NCCSV file.
+        clim_file (str or list): Path (or 1-element list) to the extracted ANNUAL climatology NCCSV file.
+        var_name (str, optional): Target CHL column name. Default is 'CHL_Median'.
+        thld (float, optional): Fractional threshold above the climatological median (e.g., 0.1 = +10%). Default is 0.1.
+        smooth_method (str, optional): Smoothing method ('savgol' or 'lowess'). Default is 'savgol'.
+        window (int, optional): Savitzky-Golay window length in days. Default is 15.
+        poly (int, optional): Savitzky-Golay polynomial order. Default is 3.
+        frac (float, optional): LOWESS smoothing fraction. Default is 0.00117.
+        save_output (bool, optional): If True, writes the daily metrics NCCSV to disk. Default is True.
+        **roc_kwargs: Optional overrides forwarded to `detect_bloom_events_roc()`.
+
+    Returns:
+        tuple: `(df, events_all_df, clim_thld_lookup, out_path)` containing the enriched daily
+            DataFrame, combined bloom events DataFrame, per-subarea threshold dict, and output path.
     """
     chl_file = _resolve_single_file(chl_file, label="chlorophyll file")
     clim_file = _resolve_single_file(clim_file, label="climatology file")
@@ -246,29 +307,28 @@ def detect_bloom_events_roc(dates, smoothed_chl, roc, clim_med, clim_thld,
                             trough_length=3, search_window=90):
     """
     Purpose:
-        Identifies discrete phytoplankton bloom events and their initiation, peak,
-        and termination timing using a combined Threshold + Rate-of-Change (ROC) method.
+        Identifies discrete phytoplankton bloom events and resolves their initiation,
+        peak, termination, duration, and integrated chlorophyll using a combined
+        Threshold + Rate-of-Change (ROC) + trough-snapping method.
 
-    Parameters:
+    Input Parameters:
         dates (array-like): Chronologically sorted datetime sequence for one subarea.
         smoothed_chl (array-like): 1D smoothed chlorophyll concentrations (e.g., SavGol deriv=0).
         roc (array-like): 1D daily rate of change of chlorophyll (e.g., SavGol deriv=1).
         clim_med (float): Climatological annual median CHL for the subarea.
-        clim_thld (float): Climatological threshold (typically clim_med * 1.10).
-        window_for_peak (int): Min consecutive days above threshold for a peak to be valid (default 10).
-        peak_distance (int): Min days between consecutive peaks in find_peaks (default 14).
-        prominence (float): Min vertical prominence of a peak relative to surroundings (default 0.02).
-        event_distance (int): Min days between peaks to be treated as separate events (default 21).
-        init_term_window (int): Consecutive days of positive/negative ROC below threshold
-                                required to flag initiation/termination (default 5).
-        trough_length (int): Days on either side of a local minimum to qualify as a trough (default 3).
-        search_window (int): Max days after the last peak to search for termination (default 90).
+        clim_thld (float): Climatological threshold (typically `clim_med * 1.10`).
+        window_for_peak (int, optional): Minimum consecutive days above threshold for a valid peak. Default is 10.
+        peak_distance (int, optional): Minimum days between consecutive peaks in `find_peaks`. Default is 14.
+        prominence (float, optional): Minimum vertical prominence of a peak. Default is 0.02.
+        event_distance (int, optional): Minimum days between peaks to separate distinct events. Default is 21.
+        init_term_window (int, optional): Consecutive days of positive/negative ROC below threshold
+            required to flag initiation/termination. Default is 5.
+        trough_length (int, optional): Days on either side of a local minimum to qualify as a trough. Default is 3.
+        search_window (int, optional): Maximum days after the last peak to search for termination. Default is 90.
 
     Returns:
-        tuple: (events_df, bloom_id_array)
-            - events_df (pd.DataFrame): One row per bloom event with timing and peak metrics.
-            - bloom_id_array (np.ndarray): Integer array matching `dates` length (0 = no bloom,
-              1..N = active Bloom_ID for that day).
+        tuple: `(events_df, bloom_id_array)` where `events_df` is a DataFrame with one row
+            per bloom event and `bloom_id_array` is an integer array (0 = no bloom, 1..N = Bloom_ID).
     """
     chl = np.asarray(smoothed_chl, dtype=float)
     roc_arr = np.asarray(roc, dtype=float)
@@ -469,20 +529,21 @@ def detect_bloom_events_roc(dates, smoothed_chl, roc, clim_med, clim_thld,
 def compute_annual_bloom_metrics(df, events_df, var_name='CHL_Median', year_range=None):
     """
     Purpose:
-        Computes annual (calendar and biological year) phytoplankton bloom summary
-        metrics per subarea from the daily bloom DataFrame and event table.
+        Computes annual (both calendar year Jan-Dec and biological year Jul-Jun)
+        phytoplankton bloom summary metrics per subarea from the daily bloom DataFrame
+        and discrete event table.
 
-    Parameters:
-        df (pd.DataFrame): Daily DataFrame returned by detect_threshold_blooms()
-                           (must contain 'Date', 'subarea', '{var_name}_smoothed',
-                           'is_bloom', and 'bloom_id').
-        events_df (pd.DataFrame): Event-level DataFrame returned by detect_threshold_blooms().
-        var_name (str): Base CHL column name (default 'CHL_Median').
-        year_range (tuple, optional): (start_year, end_year) inclusive. Defaults to all
-                                      years present in `df`.
+    Input Parameters:
+        df (pd.DataFrame): Daily DataFrame returned by `detect_threshold_blooms()`
+            containing 'Date', 'subarea', `{var_name}_smoothed`, 'is_bloom', and 'bloom_id'.
+        events_df (pd.DataFrame): Event-level DataFrame returned by `detect_threshold_blooms()`.
+        var_name (str, optional): Base CHL column name. Default is 'CHL_Median'.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` range.
+            Defaults to all years present in `df`. Default is None.
 
     Returns:
-        pd.DataFrame: One row per (subarea, Year) with calendar and biological year metrics.
+        pd.DataFrame: Summary DataFrame with one row per `(subarea, Year)` containing
+            calendar and biological year bloom counts, days, and integrated chlorophyll metrics.
     """
     smooth_col = f"{var_name}_smoothed"
     records = []
@@ -563,10 +624,20 @@ def compute_annual_bloom_metrics(df, events_df, var_name='CHL_Median', year_rang
 
 def _write_nccsv(df, out_path, base_meta_lines, title_suffix="", history_note=""):
     """
-    Purpose: 
-        Writes a DataFrame to an ERDDAP-compatible NCCSV file, reusing the *GLOBAL*
-        metadata lines from the source file and auto-generating *DATA_TYPE* lines
-        for all columns in `df`.
+    Purpose:
+        Writes a DataFrame to an ERDDAP-compatible NCCSV file, reusing `*GLOBAL*`
+        metadata lines from the source file (with optional title/history suffixes)
+        and auto-generating `*DATA_TYPE*` declarations for all columns in `df`.
+
+    Input Parameters:
+        df (pd.DataFrame): Tabular data to write.
+        out_path (str or Path): Destination NCCSV file path.
+        base_meta_lines (list of str): Source NCCSV metadata header lines.
+        title_suffix (str, optional): Suffix appended to the `*GLOBAL*,title` attribute. Default is ''.
+        history_note (str, optional): Timestamped note appended to `*GLOBAL*,history`. Default is ''.
+
+    Returns:
+        None: Writes the formatted NCCSV file directly to `out_path`.
     """
     global_lines = []
     for line in base_meta_lines:
@@ -624,28 +695,32 @@ def run_phytobloom_pipeline(regions, datasets='OCCCI', periods='D7', prod='CHL',
            - ...-PHYTOBLOOMS-EVENTS-...   (one row per discrete bloom event)
            - ...-PHYTOBLOOMS-ANNUAL-...   (annual calendar & biological year summaries)
 
-    Parameters:
+    Input Parameters:
         regions (str or list of str): Extracted region/shapefile name(s) (e.g., 'NES_EPU_NOESTUARIES').
-        datasets (str or list of str): Dataset name(s) (default: 'OCCCI').
-        periods (str or list of str): Input timeseries period(s) (default: 'D7').
-        prod (str): Source chlorophyll product code (default: 'CHL').
-        var_name (str): Target CHL column to smooth and evaluate (default: 'CHL_Median').
-        thld (float): Fractional threshold above annual median (default: 0.1 = +10%).
-        smooth_method (str): 'savgol' or 'lowess' (default: 'savgol').
-        window (int): SavGol window length in days (default: 15).
-        poly (int): SavGol polynomial order (default: 3).
-        frac (float): LOWESS smoothing fraction (default: 0.00117).
-        year_range (tuple, optional): (start_year, end_year) for annual summaries.
-        overwrite (bool): Reprocess even if outputs are up-to-date (default: False).
-        logfile (str or bool, optional): Path to log file, or True/'auto' to auto-generate.
-        verbose (bool): Print detailed progress messages (default: False).
-        debug (bool): Print full tracebacks on error (default: False).
-        **roc_kwargs: Optional overrides passed to `detect_bloom_events_roc()`
-                      (e.g., window_for_peak, peak_distance, prominence, event_distance).
+        datasets (str or list of str, optional): Dataset name(s). Default is 'OCCCI'.
+        periods (str or list of str, optional): Input time-series period(s). Default is 'D7'.
+        prod (str, optional): Source chlorophyll product code. Default is 'CHL'.
+        var_name (str, optional): Target CHL column to smooth and evaluate. Default is 'CHL_Median'.
+        thld (float, optional): Fractional threshold above annual median (0.1 = +10%). Default is 0.1.
+        smooth_method (str, optional): Smoothing method ('savgol' or 'lowess'). Default is 'savgol'.
+        window (int, optional): Savitzky-Golay window length in days. Default is 15.
+        poly (int, optional): Savitzky-Golay polynomial order. Default is 3.
+        frac (float, optional): LOWESS smoothing fraction. Default is 0.00117.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` for annual summaries. Default is None.
+        overwrite (bool, optional): If True, reprocesses even if outputs are up-to-date. Default is False.
+        logfile (str or bool, optional): Path to log file, or True/'auto' to auto-generate. Default is None.
+        verbose (bool, optional): If True, prints detailed progress messages. Default is False.
+        debug (bool, optional): If True, prints full tracebacks on error. Default is False.
+        **roc_kwargs: Optional overrides forwarded to `detect_bloom_events_roc()`
+            (e.g., `window_for_peak`, `peak_distance`, `prominence`, `event_distance`).
 
     Returns:
-        dict: Nested dictionary keyed by (dataset, region, period) containing:
-              {'daily_df', 'events_df', 'annual_df', 'thresholds', 'output_files'}.
+        dict: Nested dictionary keyed by `(dataset, region, period)` containing
+            `{'daily_df', 'events_df', 'annual_df', 'thresholds', 'output_files'}`.
+
+    Examples:
+        # Run 7-day phytoplankton bloom detection for Northeast US EPUs
+        res = run_phytobloom_pipeline(regions="NES_EPU_NOESTUARIES", datasets="OCCCI", periods="D7", logfile="auto", verbose=True)
     """
     # Normalize list inputs
     if isinstance(regions, str): regions = [regions]

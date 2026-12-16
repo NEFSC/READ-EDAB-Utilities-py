@@ -32,15 +32,15 @@ env = bootstrap_environment(verbose=False)
 xr.set_options(file_cache_maxsize=1) # Don't keep any unnecessary files open in the background
 
 """
-STATS_UTILITIES 
-
 Purpose:
-    This module creates statistic outputs, including climatologies, from gridded satellite or modeled data. 
+    STATS_UTILITIES creates gridded statistical and climatology outputs from satellite
+    or modeled NetCDF data, supporting weighted temporal aggregations, NRT-to-RAN
+    replacement, corruption checks, and parallel execution.
 
 Main Functions:
-    - run_stats_pipeline: Runs a multi-product, multi-period stats pipeline.
+    - run_stats_pipeline: Runs a multi-product, multi-period statistics and climatology pipeline.
     - process_single_stat: Processes a single statistical task (opens files, applies spatial subsetting, computes statistics, and saves to NetCDF).
-    - build_stats_map: Resolves output directories, finds input files, and builds a processing map indicating file 'freshness'.
+    - build_stats_map: Resolves output directories, finds input files, and builds a freshness-checked processing map.
 
 Helper Functions:
     - compute_stats: Computes summary statistics across the time dimension for a given DataArray.
@@ -48,45 +48,41 @@ Helper Functions:
     - boost_file_limits: Raises the system limit for open file handles (Linux/Mac only).
     - DualLogger: Intercepts standard print statements and writes them to both the terminal and a persistent log file.
 
-References:
-    
-Copywrite: 
-    Copyright (C) 2025, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
     Northeast Fisheries Science Center, Narragansett Laboratory.
     This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
     This routine is provided AS IS without any express or implied warranties whatsoever.
 
 Author:
     This program was written on September 08, 2025 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
-  
-Modification History
-    Sep 08, 2025 - KJWH: Initial code written
-    Sep 29, 2025 - KJWH: Started building stats_period_map
-    Oct 08, 2026 - KJWH: Updated documentation
-    Oct 09, 2026 - KJWH: get_prod_files is now using the output period to add the data_type(STATS/CLIM) to the output file name
-                         Bug fix: Added a second get_prod_files search when the input period is D and map_subset is provided (will default back to GLOBAL if no files are found)
-    Oct 14, 2026 - KJWH: Added dataset to the get_period_sets() call to ensure the climatology_range is properly clamped to the dataset's start year if the input files are out of range of the default climatology_range
+
+Modification History:
+    Sep 08, 2025 - KJWH: Initial code written.
+    Sep 29, 2025 - KJWH: Started building stats_period_map.
+    Oct 08, 2026 - KJWH: Updated documentation.
+    Oct 09, 2026 - KJWH: get_prod_files is now using the output period to add the data_type (STATS/CLIM) to the output file name.
+                         Bug fix: Added a second get_prod_files search when the input period is D and map_subset is provided (will default back to GLOBAL if no files are found).
+    Oct 14, 2026 - KJWH: Added dataset to the get_period_sets() call to ensure the climatology_range is properly clamped to the dataset's start year if the input files are out of range of the default climatology_range.
     Oct 15, 2026 - KJWH: Added calculations for skew (skewness) and kurt (kurtosis), as well as their log-transformed counterparts (gskew and gkurt), to the compute_stats() function.
-    Oct 20, 2026 - KJWH: Replaced xr.open_dataset() in build_stats_map() and with the native h5netcdf to read the file attributes
-    Oct 21, 2026 - KJWH: Forced h5netcdf engine in all .to_netcdf() calls
-                         Added a try/except block to the map builders that automatically detects unreadable/corrupted NetCDF files and deletes them
-                         Also fixed the accidentally dropped var (variance) key
-                         Moved the default product, dataset, and period routing logic to the very top of run_stats_pipeline
+    Oct 20, 2026 - KJWH: Replaced xr.open_dataset() in build_stats_map() with native h5netcdf to read the file attributes.
+    Oct 21, 2026 - KJWH: Forced h5netcdf engine in all .to_netcdf() calls.
+                         Added a try/except block to the map builders that automatically detects unreadable/corrupted NetCDF files and deletes them.
+                         Also fixed the accidentally dropped var (variance) key.
+                         Moved the default product, dataset, and period routing logic to the very top of run_stats_pipeline.
                          Implemented a new tracking system that distinguishes between files that are Created, Replaced (overwritten due to new inputs), and Skipped (up-to-date), along with tallies for deleted corrupt files and missing baselines.
                          Intercepted the logfile parameter to pass through generate_logfile_path(), allowing standardized log naming across all execution environments.
                          Fixed Parallel Write Collisions: Identified and deleted a duplicate tasks_to_run.append line that was indiscriminately queueing "skipped" files for processing, causing multiple parallel workers to collide while trying to overwrite the exact same file.
                          Fixed a bug where ds_version was throwing a NameError in get_source_metadata by extracting it natively from file_parser alongside the dataset name.
                          Added .pop("_FillValue", None) to the var_attrs dictionary before assigning it to the dataset to prevent xarray from crashing when generating the .to_netcdf() encoding dictionaries.
-    Oct 22, 2026 - KJWH: Added D7 period and weighted functionality for the 7-day running period
-    Oct 27, 2026 - KJWH: Integrated get_base_product into preprocess_dataset to natively support direct subproduct targeting (e.g., PSC_micro)
-                         Updated PSC family logic to preprocess_dataset to automatically rename raw Turner fractions (adding f prefix) and compute absolute concentrations on-the-fly using chlor_a.
+    Oct 22, 2026 - KJWH: Added D7 period and weighted functionality for the 7-day running period.
+    Oct 27, 2026 - KJWH: Integrated get_base_product into preprocess_dataset to natively support direct subproduct targeting (e.g., PSC_micro).
+                         Updated PSC family logic in preprocess_dataset to automatically rename raw Turner fractions (adding f prefix) and compute absolute concentrations on-the-fly using chlor_a.
                          Implemented a target_subprods filter at the end of preprocess_dataset to aggressively drop unrequested variables from memory before returning the dataset.
-    Oct 29, 2026 - KWJH: Added verify_existing option that if False will skip the steps that open existing output files and speed up the processing
+    Oct 29, 2026 - KJWH: Added verify_existing option that if False will skip the steps that open existing output files and speed up the processing.
     Dec 08, 2026 - KJWH: Now forcing the stats output filepath to look in the PRODUCTS directories by using data_type="PRODUCTS".
-
-
-
-    
+    Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History), completed boost_file_limits(), compute_stats(),
+                         and run_stats_pipeline() docstrings (Input Parameters:, Returns:, Examples:) to match NOAA/NEFSC documentation style.
 """
 
 class DualLogger:
@@ -114,7 +110,14 @@ class DualLogger:
 def boost_file_limits():
     """
     Purpose:
-        Raises the system limit for open file handles (Linux/Mac only).
+        Raises the soft limit for open file handles up to 4096 (or the system hard limit)
+        on Linux and macOS systems to prevent 'Too many open files' errors during batch I/O.
+
+    Input Parameters:
+        None
+
+    Returns:
+        None
     """
     if platform.system() != 'Windows':
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -615,23 +618,30 @@ def preprocess_dataset(ds, prod, ds_name=None, verbose=False, **kwargs):
 def compute_stats(data, var_name, time_dim, label=None, stats=None, weights=None, **kwargs):
     """
     Purpose:
-        Computes summary statistics across the time dimension for a given DataArray.    
-    
-    Input Parameters
-        data (xarray.DataArray) - The input data array to process.
-        var_name (str) - The base variable name (e.g., 'SST') to prefix the output variables.
-        time_dim (str, optional) - The dimension to reduce over (default is 'time').
-        label (str or None) - If provided, included in the output variable name.
-        stats (list or str) - The statistics to compute.
-           Options: 'mean', 'min', 'max', 'median', 'std', 'sum', 'var', 'skew','kurt','count', 'gmean', 'gstd'
-           Groupings: 'fast' (mean, min, max, count)
-                      'full' (all standard linear stats)
-                      'log'  (full + gmean, gstd, gskew, gkurt)
-        weights (xarray.DataArray or None) - Weights for the weighted statistics.
+        Computes summary statistics (linear, weighted, and/or log-space) across the
+        time dimension for a given xarray DataArray.
 
-    Returns
-        xarray.Dataset - A dataset containing the computed statistical variables (mean, max, anomaly, etc.).
-    
+    Input Parameters:
+        data (xr.DataArray): Input data array to reduce.
+        var_name (str): Base variable name (e.g., 'SST', 'CHL') used to prefix output variables.
+        time_dim (str): Name of the time dimension to reduce over (e.g., 'time').
+        label (str or None, optional): Optional label inserted between `var_name` and the
+            statistic suffix. Default is None.
+        stats (list of str, str, or None, optional): Statistics to compute. Supports individual
+            names ('mean', 'min', 'max', 'median', 'std', 'sum', 'var', 'skew', 'kurt', 'count',
+            'gmean', 'gstd', 'gskew', 'gkurt') or preset groupings ('fast', 'full', 'log').
+            Defaults to 'full' if None. Default is None.
+        weights (xr.DataArray or None, optional): Optional weights applied to supported
+            weighted statistics (mean, sum, var, std, skew, kurt, and geometric equivalents).
+            Default is None.
+        **kwargs: Additional keyword arguments accepted for pipeline compatibility.
+
+    Returns:
+        xr.Dataset: Dataset containing the computed statistical variables.
+
+    Examples:
+        # Compute full linear and log-normal statistics for chlorophyll-a
+        stats_ds = compute_stats(da, var_name="CHL", time_dim="time", stats="log")
     """
     
     # 1. Define the Available Library
@@ -1128,31 +1138,39 @@ def process_single_stat(task, prod, per, verbose, **kwargs):
 def run_stats_pipeline(prods=None, periods=None, **kwargs):
     """
     Purpose:
-        Runs a multi-product, multi-period stats pipeline.
+        Executes a multi-product, multi-period statistics and climatology pipeline.
+        Resolves dataset defaults, builds freshness-checked processing maps, runs
+        sequential or parallel statistical aggregations, verifies output integrity,
+        and writes CF-compliant NetCDF4 files to disk.
 
-        For each product in `prods` and each period code in `periods`, this function:
-        1. Determines dataset defaults (via product_defaults).
-        2. Locates daily (D) source or derived stats files (all other periods).
-        3. Opens and subsets those files in time.
-        4. Applies xarray grouping or rolling based on period code.
-        5. Computes summary statistics (mean, min, max, etc.).
-        6. Returns a dict of xr.Dataset results keyed by (prod, period).
-        7. Adds metadata
-        8. Saves output .nc files
+    Input Parameters:
+        prods (str or list of str, optional): Single product name or list of product names
+            (e.g., 'CHL', ['CHL', 'PSC']). Inferred from `dataset` if None. Default is None.
+        periods (str or list of str, optional): Period code(s) to compute (e.g., ['W', 'M', 'A']).
+            Defaults to ['W', 'M', 'A'] if None. Default is None.
+        **kwargs: Additional configuration options including:
+            - dataset (str): Dataset name override (e.g., 'OCCCI', 'ACSPO').
+            - map_subset (str): Spatial subset code (e.g., 'NWA', 'NES').
+            - daterange (str or tuple): Date range specification for filtering inputs.
+            - climatology_range (tuple): Baseline (start_year, end_year) for climatologies.
+            - parallel_runs (int): Number of parallel worker processes. Default is 1.
+            - allow_nrt (bool): Whether to include NRT files in climatologies. Default is False.
+            - verify_existing (bool): Whether to inspect existing outputs during mapping. Default is False.
+            - check_corrupt (bool): Whether to verify generated outputs and retry on corruption. Default is True.
+            - max_retries (int): Maximum retry attempts per period. Default is 3.
+            - logfile (str or bool): Log file path, or 'auto'/True to autogenerate.
+            - verbose (bool): If True, prints detailed progress updates. Default is False.
+            - debug (bool): If True, enables RuntimeWarnings and full tracebacks. Default is False.
 
-    Input Parameters
-        prods (str or list of str): Single product name or list of product names (e.g. 'CHL', ['CHL','PSC']).
-        dataset (str): Override dataset. Defaults to each product’s default from product_defaults() (optional).
-        periods (list of str): Period codes to compute (e.g. ['D','W','M']) (optional). 
-                               Defaults to ['W','WEEK','M','MONTH','A','ANNUAL','DOY'].
-        map_subset (str): Regional subset (e.g. 'NES') (optional). Passed through to get_prod_files().
-        daterange (str or tuple): Date range spec to subset time (optional). Passed to get_dates().
-        time_dim (str): Name of the time dimension in your NetCDF files (default is 'time').
-        version (str): Dataset version override (optional). Passed through to get_prod_files().
-        verbose (bool): If True, prints progress and provenance (default is False).
-        
-    Returns
-        results (dict): {(prod, period): xr.Dataset} of computed statistics.
+    Returns:
+        None: Computed statistical NetCDF4 files are written directly to disk.
+
+    Examples:
+        # Run weekly and monthly CHL statistics using 4 parallel workers
+        run_stats_pipeline(
+            prods="CHL", periods=["W", "M"], dataset="OCCCI",
+            parallel_runs=4, logfile="auto", verbose=True
+        )
     """
 
     dataset = kwargs.pop('dataset',None)

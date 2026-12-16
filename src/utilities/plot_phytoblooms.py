@@ -5,6 +5,39 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from scipy.stats import linregress
 
+"""
+Purpose:
+    PLOT_PHYTOBLOOMS computes interannual OLS linear trends and generates 2x3
+    diagnostic panel figures for seasonal phytoplankton bloom metrics (initiation,
+    peak, termination, duration, integrated chlorophyll, and maximum chlorophyll).
+
+Main Functions:
+    - run_bloom_trend_analysis: Computes trend statistics across all subareas and seasons and saves 6-panel diagnostic figures and a summary CSV.
+    - compute_bloom_trends: Computes OLS linear trend statistics (slope, R^2, p-value, significance) for all six bloom metrics.
+    - plot_seasonal_bloom_trends: Generates a 2x3 panel plot of seasonal bloom metrics with OLS trend lines, 95% confidence bands, and p-value annotations.
+
+Helper Functions:
+    - _prepare_seasonal_events: Filters bloom events to a single (subarea, season) and computes unwrapped continuous DOYs for cross-year blooms.
+
+Constants:
+    - SEASON_COLORS: Color palette mapping bloom seasons ('Spring', 'Summer', 'Fall', 'Winter') to hex colors.
+    - BLOOM_METRIC_SPECS: Ordered specification list of `(column, title, ylabel, is_doy)` tuples for the 2x3 panel layout.
+
+Copyright:
+    Copyright (C) 2026, Department of Commerce, National Oceanic and Atmospheric Administration, National Marine Fisheries Service,
+    Northeast Fisheries Science Center, Narragansett Laboratory.
+    This software may be used, copied, or redistributed as long as it is not sold and this copyright notice is reproduced on each copy made.
+    This routine is provided AS IS without any express or implied warranties whatsoever.
+
+Author:
+    This program was written on December 10, 2026 by Kimberly J. W. Hyde, Northeast Fisheries Science Center | NOAA Fisheries | U.S. Department of Commerce, 28 Tarzwell Dr, Narragansett, RI 02882
+
+Modification History:
+    Dec 10, 2026 - KJWH: Initial creation with unwrapped DOY handling, OLS trend summaries, and 2x3 seasonal bloom trend figures.
+    Dec 14, 2026 - KJWH: Standardized module header and all function docstrings (Purpose, Input Parameters, Returns, Examples)
+                         to match NOAA/NEFSC documentation style.
+"""
+
 
 SEASON_COLORS = {
     'Spring': '#2ca02c',   # green
@@ -26,8 +59,23 @@ BLOOM_METRIC_SPECS = [
 def _prepare_seasonal_events(events_df, subarea, season, year_col='Year',
                              year_range=None, dominant_only=False):
     """
-    Filters `events_df` to a single (subarea, season) and computes continuous
-    (unwrapped) DOY values so Fall/Winter blooms crossing Dec 31 plot > 365.
+    Purpose:
+        Filters `events_df` to a single `(subarea, season)` and computes continuous
+        (unwrapped) Day-of-Year values so Fall/Winter blooms crossing December 31
+        plot cleanly above DOY 365.
+
+    Input Parameters:
+        events_df (pd.DataFrame): Bloom events DataFrame returned by `detect_threshold_blooms()`.
+        subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
+        season (str): Target bloom season ('Spring', 'Summer', 'Fall', or 'Winter').
+        year_col (str, optional): Column name representing the event year. Default is 'Year'.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` filter. Default is None.
+        dominant_only (bool, optional): If True, retains only the single largest bloom
+            (by `Integrated_CHL`) per year. Default is False.
+
+    Returns:
+        pd.DataFrame: Filtered and sorted DataFrame with added `Start_DOY_Unwrapped`,
+            `Peak_DOY_Unwrapped`, and `End_DOY_Unwrapped` columns.
     """
     sub = events_df[
         (events_df['subarea'] == subarea) &
@@ -72,11 +120,26 @@ def _prepare_seasonal_events(events_df, subarea, season, year_col='Year',
 def compute_bloom_trends(events_df, seasons=('Spring', 'Fall'), year_col='Year',
                          year_range=None, alpha=0.05, dominant_only=False):
     """
-    Computes OLS linear trends (slope, R^2, p-value, significance) for all six
-    bloom metrics across every subarea and requested season.
+    Purpose:
+        Computes OLS linear trends (annual/decadal slope, R^2, p-value, standard error,
+        and significance flag) for all six bloom metrics across every subarea and
+        requested season.
+
+    Input Parameters:
+        events_df (pd.DataFrame): Bloom events DataFrame containing 'subarea', 'Season',
+            and bloom metric columns.
+        seasons (tuple or list of str, optional): Seasons to evaluate. Default is ('Spring', 'Fall').
+        year_col (str, optional): Column name representing the event year. Default is 'Year'.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` filter. Default is None.
+        alpha (float, optional): Two-sided p-value significance threshold. Default is 0.05.
+        dominant_only (bool, optional): If True, uses only the largest bloom per year. Default is False.
 
     Returns:
-        pd.DataFrame: Summary table of trend statistics.
+        pd.DataFrame: Summary table of OLS trend statistics for each `(subarea, Season, Metric)`.
+
+    Examples:
+        # Compute Spring and Fall bloom trends across all EPUs
+        trends_df = compute_bloom_trends(events_df, seasons=("Spring", "Fall"), alpha=0.05)
     """
     rows = []
     subareas = sorted(events_df['subarea'].dropna().unique())
@@ -122,8 +185,29 @@ def plot_seasonal_bloom_trends(events_df, subarea, season='Fall', year_col='Year
                                year_range=None, alpha=0.05, dominant_only=False,
                                color=None, save_path=None, show=True):
     """
-    Generates a 2x3 panel plot of seasonal phytoplankton bloom metrics with OLS
-    trend lines, 95% confidence bands, and p-value annotations (bold red if p < alpha).
+    Purpose:
+        Generates a 2x3 diagnostic panel plot of seasonal phytoplankton bloom metrics
+        (initiation, peak, termination, duration, integrated CHL, max CHL) with OLS
+        regression lines, 95% confidence bands, and p-value annotations (bold red if p < `alpha`).
+
+    Input Parameters:
+        events_df (pd.DataFrame): Bloom events DataFrame.
+        subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
+        season (str, optional): Target bloom season ('Spring', 'Summer', 'Fall', 'Winter'). Default is 'Fall'.
+        year_col (str, optional): Column name representing the event year. Default is 'Year'.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` filter. Default is None.
+        alpha (float, optional): Significance threshold for highlighting p-values in bold red. Default is 0.05.
+        dominant_only (bool, optional): If True, plots only the single largest bloom per year. Default is False.
+        color (str, optional): Override hex/named color for points and regression band. Default is None.
+        save_path (str, optional): File path to save the output PNG. Default is None.
+        show (bool, optional): If True, displays the figure interactively; otherwise closes it. Default is True.
+
+    Returns:
+        matplotlib.figure.Figure or None: Generated Figure object, or None if no events exist.
+
+    Examples:
+        # Plot Fall bloom trends for Georges Bank
+        fig = plot_seasonal_bloom_trends(events_df, subarea="GB", season="Fall", alpha=0.05)
     """
     sub = _prepare_seasonal_events(
         events_df, subarea, season,
@@ -216,8 +300,27 @@ def run_bloom_trend_analysis(events_df, seasons=('Spring', 'Fall'), year_col='Ye
                              year_range=None, alpha=0.05, dominant_only=False,
                              output_dir=None, show=True):
     """
-    Runs trend statistics across all subareas & seasons and generates the 6-panel
-    diagnostic figure for each combination.
+    Purpose:
+        Runs OLS bloom trend statistics across all subareas and requested seasons,
+        optionally exports the combined trend summary CSV, and generates the 2x3
+        diagnostic panel figure for each `(subarea, season)` pair.
+
+    Input Parameters:
+        events_df (pd.DataFrame): Bloom events DataFrame.
+        seasons (tuple or list of str, optional): Seasons to analyze and plot. Default is ('Spring', 'Fall').
+        year_col (str, optional): Column name representing the event year. Default is 'Year'.
+        year_range (tuple of int, optional): Inclusive `(start_year, end_year)` filter. Default is None.
+        alpha (float, optional): Significance threshold for trend flagging. Default is 0.05.
+        dominant_only (bool, optional): If True, retains only the largest bloom per year. Default is False.
+        output_dir (str, optional): Directory to save PNG figures and `phytobloom_trend_summary.csv`. Default is None.
+        show (bool, optional): If True, displays each figure interactively. Default is True.
+
+    Returns:
+        pd.DataFrame: Combined OLS trend summary table returned by `compute_bloom_trends()`.
+
+    Examples:
+        # Run full Spring/Fall bloom trend analysis and save outputs to a folder
+        trends_df = run_bloom_trend_analysis(events_df, output_dir="./PLOTS/BLOOM_TRENDS", show=False)
     """
     trends_df = compute_bloom_trends(
         events_df, seasons=seasons, year_col=year_col,
