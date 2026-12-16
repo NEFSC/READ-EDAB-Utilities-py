@@ -67,6 +67,9 @@ Modification History:
                          Standardized module and function docstrings (Purpose, Input Parameters, Returns).
     Dec 14, 2026 - KJWH: Standardized module header, fixed Returns: formatting and parameter order in preprocess_globcolour(),
                          and added Examples sections to match NOAA/NEFSC documentation style.
+    Dec 16, 2026 - KJWH: Initialized skip_preprocessing = False before the optional download block in run_globcolour_dataset()
+                         to prevent UnboundLocalError when --no_download or mapped (L3m) downloads are used, and re-raised
+                         pipeline exceptions so parent orchestration scripts detect failures.
 """
 
 
@@ -647,6 +650,7 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
 
         # --- OPTIONAL STEP 0: DOWNLOAD NEW SOURCE FILES ---
         dl_summary = None
+        skip_preprocessing = False
         if download:
             if should_log:
                 print("\n📡 Step 0: Downloading GlobColour source files...")
@@ -793,6 +797,7 @@ def run_globcolour_dataset(prods=None, map_subset="NWA",
         print(f"❌ CRITICAL PIPELINE ERROR: {e}")
         if debug:
             traceback.print_exc()
+        raise
 
     finally:
         if logfile and logfile not in ["auto", True]:
