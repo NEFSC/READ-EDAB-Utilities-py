@@ -32,6 +32,8 @@ Modification History:
     Dec 14, 2026 - KJWH: Standardized module header, added missing docstrings for get_path(), derive_dataset_path(),
                          and bootstrap_environment(), updated find_env_directory() docstring, and organized section
                          banners and numbered comments to match NOAA/NEFSC documentation style.
+    Dec 16, 2026 - KJWH: Added GCP storage root fallback (/data/nefsc-storage/projects) for EDAB_Resources,
+                         EDAB_Datasets, and EDAB_Indicators/khyde/Projects in bootstrap_environment().
 """
 
 
@@ -144,6 +146,7 @@ def bootstrap_environment(start_path=None, verbose=False):
         env = bootstrap_environment(verbose=True)
     """
     hostname = socket.gethostname()
+    gcp_root = Path("/data/nefsc-storage/projects")
 
     # 1. Use the provided path, or default to where the pipeline/project script is being executed
     if start_path:
@@ -151,38 +154,51 @@ def bootstrap_environment(start_path=None, verbose=False):
     else:
         anchor_path = Path.cwd().resolve()
 
-    # 2. Dynamically resolve RESOURCES, DATASETS, and PROJECTS roots
-    resources_path = find_env_directory(anchor_path, ["resources", "edab_resources"])
+    # 2. Dynamically resolve RESOURCES root (with GCP fallback)
+    resources_names = ["resources", "edab_resources"]
+    resources_path = find_env_directory(anchor_path, resources_names)
+    if not resources_path and gcp_root.exists():
+        resources_path = find_env_directory(gcp_root, resources_names)
     if not resources_path:
         raise FileNotFoundError(f"[BOOTSTRAP] Resources directory not found relative to: {anchor_path}")
 
-    datasets_path = find_env_directory(anchor_path, ["datasets", "edab_dataset", "edab_datasets"])
+    # 3. Dynamically resolve DATASETS root (check anchor, then sibling of resolved Resources)
+    dataset_names = ["datasets", "edab_dataset", "edab_datasets"]
+    datasets_path = find_env_directory(anchor_path, dataset_names)
+    if not datasets_path:
+        datasets_path = find_env_directory(resources_path.parent, dataset_names)
     if not datasets_path:
         datasets_path = resources_path.parent / "DATASETS"
         datasets_path.mkdir(parents=True, exist_ok=True)
-        if verbose: print(f"⚠ DATASETS auto-created: {datasets_path}")
+        if verbose:
+            print(f"⚠️ DATASETS auto-created: {datasets_path}")
 
-    projects_path = find_env_directory(anchor_path, ["projects"])
-    server_projects = Path("/mnt/EDAB_Indicators/khyde/Projects")
+    # 4. Resolve PROJECTS root (check known GCP/server paths before dynamic search)
+    known_projects = {
+        "gcp": gcp_root / "EDAB_Indicators" / "khyde" / "Projects",
+        "server": Path("/mnt/EDAB_Indicators/khyde/Projects"),
+    }
+    projects_path = get_path(known_projects)
 
-    # If dynamic search fails, check the hardcoded server path
-    if not projects_path and server_projects.exists():
-        projects_path = server_projects
+    if not projects_path:
+        candidate = find_env_directory(anchor_path, ["projects"])
+        # Avoid mistaking the shared GCP storage root for the personal Projects directory
+        if candidate and candidate.resolve() != gcp_root.resolve():
+            projects_path = candidate
 
-    # If it still isn't found, attempt auto-creation or set to None
     if not projects_path:
         fallback_path = resources_path.parent / "PROJECTS"
         try:
             fallback_path.mkdir(parents=True, exist_ok=True)
             projects_path = fallback_path
             if verbose:
-                print(f"⚠ PROJECTS auto-created: {projects_path}")
+                print(f"⚠️ PROJECTS auto-created: {projects_path}")
         except PermissionError:
             projects_path = None
             if verbose:
-                print("⚠ PROJECTS path not found and cannot be created (Permission Denied). Proceeding without it.")
+                print("⚠️ PROJECTS path not found and cannot be created (Permission Denied). Proceeding without it.")
 
-    # 3. Resolve operational subdirectories inside Resources
+    # 5. Resolve operational subdirectories inside Resources
     operational_dirs = {
         "workflow_path": resources_path / "workflow_resources",
         "metadata_path": resources_path / "workflow_resources" / "metadata",
@@ -195,7 +211,7 @@ def bootstrap_environment(start_path=None, verbose=False):
         if not path.exists():
             path.mkdir(parents=True, exist_ok=True)
 
-    # 4. Print optional summary and return environment dictionary
+    # 6. Print optional summary and return environment dictionary
     if verbose:
         print(f"[BOOTSTRAP] Hostname: {hostname}")
         print(f"[BOOTSTRAP] Resources path: {resources_path}")
