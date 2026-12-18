@@ -79,6 +79,7 @@ Modification History:
     Dec 14, 2026 - KJWH: Standardized module header (Copyright, Modification History, Main/Helper Functions),
                          completed resolve_subareas_and_years() docstring, added missing data_type parameters and Examples,
                          and organized section banners to match NOAA/NEFSC documentation style.
+    Dec 15, 2026 - KJWH: Added an Annual Total Primary Productivity (PP) extraction example to run_extraction_pipeline().
 """
 
 
@@ -507,11 +508,15 @@ def run_extraction_pipeline(prods=None, periods=None, shapefile=None, bbox=None,
         None: Extracted time-series outputs are written directly to disk as NCCSV files.
 
     Examples:
-        # Extract weekly and monthly CHL statistics for Northeast US EPUs using 4 workers
+        # 1. Extract weekly and monthly CHL statistics for Northeast US EPUs using 4 workers
         run_extraction_pipeline(
             prods="CHL", periods=["W", "M"], shapefile="NES_EPU_NOESTUARIES",
-            dataset="OCCCI", parallel_runs=4, logfile="auto", verbose=True
-        )
+            dataset="OCCCI", parallel_runs=4, logfile="auto", verbose=True)
+        # 2. Extract annual total sum Primary Productivity (PP) for Northeast US EPUs
+        # (automatically targets *_Annual_Total variables and computes regional Sum & Total_Area_km2)
+        run_extraction_pipeline(
+            prods="PP", periods="A", data_type="ANNUAL", shapefile="NES_EPU_NOESTUARIES",
+            dataset="OCCCI", map_subset="NWA", parallel_runs=4, logfile="auto", verbose=True)
     """
     # 1. Extract global dataset and normalize product, period, and data_type arguments
     dataset = kwargs.pop('dataset', None)
@@ -864,3 +869,4 @@ def resolve_subareas_and_years(df, subareas=None, years=None, date_col="Date"):
             print(f"  ⚠️ Requested year(s) not found in data: {sorted(missing_yrs)}")
 
     return target_subareas, target_years
+
