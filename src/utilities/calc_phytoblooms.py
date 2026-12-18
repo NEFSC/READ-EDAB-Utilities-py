@@ -1,4 +1,5 @@
 import os
+import calendar
 import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
@@ -54,6 +55,8 @@ Modification History:
     Nov 24, 2026 - KJWH: Initial code written.
     Dec 14, 2026 - KJWH: Standardized module header (Purpose, Main/Helper Functions, Copyright, Modification History)
                          and all function docstrings (Purpose, Input Parameters, Returns, Examples) to match NOAA/NEFSC style.
+    Dec 15, 2026 - KJWH: Added monthly bloom-period integrated chlorophyll columns (January_Integrated_CHL through
+                         December_Integrated_CHL) to compute_annual_bloom_metrics() to support biological-year heatmaps.
 """
 
 class DualLogger:
@@ -543,7 +546,9 @@ def compute_annual_bloom_metrics(df, events_df, var_name='CHL_Median', year_rang
 
     Returns:
         pd.DataFrame: Summary DataFrame with one row per `(subarea, Year)` containing
-            calendar and biological year bloom counts, days, and integrated chlorophyll metrics.
+            calendar and biological year bloom counts, days, integrated chlorophyll metrics,
+            and monthly bloom-period integrated chlorophyll (`January_Integrated_CHL` through
+            `December_Integrated_CHL`).
     """
     smooth_col = f"{var_name}_smoothed"
     records = []
@@ -599,6 +604,18 @@ def compute_annual_bloom_metrics(df, events_df, var_name='CHL_Median', year_rang
                 for bid in np.unique(bio_bid[bio_bid > 0])
             )
 
+            # --- Monthly Bloom-Period Integrated Chlorophyll (Jan - Dec) ---
+            cal_months = pd.DatetimeIndex(cal_dates).month.to_numpy()
+            monthly_bloom_int = {}
+            for m in range(1, 13):
+                m_mask = (cal_months == m)
+                m_dates, m_chl, m_bid = cal_dates[m_mask], cal_chl[m_mask], cal_bid[m_mask]
+                m_int = sum(
+                    integrate_chl(m_dates[m_bid == bid], m_chl[m_bid == bid])
+                    for bid in np.unique(m_bid[m_bid > 0])
+                )
+                monthly_bloom_int[f"{calendar.month_name[m]}_Integrated_CHL"] = round(m_int, 2)
+
             records.append({
                 'subarea': sa,
                 'Year': yr,
@@ -618,6 +635,7 @@ def compute_annual_bloom_metrics(df, events_df, var_name='CHL_Median', year_rang
                 'Total_Integrated_CHL_Bio': round(tot_int_bio, 2),
                 'Bloom_Integrated_CHL_Bio': round(bloom_int_bio, 2),
                 'Pct_CHL_In_Blooms_Bio': round((bloom_int_bio / tot_int_bio * 100.0) if tot_int_bio > 0 else 0.0, 2),
+                **monthly_bloom_int,
             })
 
     return pd.DataFrame(records)
