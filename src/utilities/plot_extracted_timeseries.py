@@ -679,7 +679,7 @@ def plot_chl_by_year(
     data_df,
     subarea,
     year,
-    period="D7",
+    period="W",
     var_name="CHL_Median",
     clim_range=None,          # (start_year, end_year); None uses all years in data_df
     clim_stat="median",       # "median" or "mean"
@@ -702,7 +702,7 @@ def plot_chl_by_year(
         data_df (pd.DataFrame): Multi-year extracted CHL time-series DataFrame.
         subarea (str): Target subarea name (e.g., 'GB', 'GOM', 'MAB').
         year (int): Target calendar year to plot.
-        period (str, optional): Period code ('D', 'D3', 'D7', 'W', 'M'). Default is 'D7'.
+        period (str, optional): Period code ('D', 'D3', 'D7', 'W', 'M'). Default is 'W'.
         var_name (str, optional): Target CHL column name. Default is 'CHL_Median'.
         clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
         clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
@@ -817,7 +817,7 @@ def plot_chl_by_year(
     return fig
 
 
-def _run_chl_by_year(dataset, shapefile, output_dir, period="D7",
+def _run_chl_by_year(dataset, shapefile, output_dir, period="W",
                      clim_range=None, clim_stat="median",
                      subareas=None, years=None, var_name="CHL_Median",
                      shading="p10_p90", show_blooms=False, ylim=None,
@@ -831,7 +831,7 @@ def _run_chl_by_year(dataset, shapefile, output_dir, period="D7",
         dataset (str): Dataset name (e.g., 'OCCCI').
         shapefile (str): Shapefile/region tag used in extracted CSV filenames.
         output_dir (str or None): Base directory for saved PNGs (auto-resolved if None).
-        period (str, optional): Period code (e.g., 'D7', 'W', 'M'). Default is 'D7'.
+        period (str, optional): Period code (e.g., 'D7', 'W', 'M'). Default is 'W'.
         clim_range (tuple of int, optional): Baseline `(start_year, end_year)` range. Default is None.
         clim_stat (str, optional): Climatology center statistic ('median' or 'mean'). Default is 'median'.
         subareas (str or list of str, optional): Subarea filter. Default is None.
